@@ -126,13 +126,14 @@ jobs:
           echo "Using $APKSIGNER"
           for apk in app/build/outputs/apk/release/*.apk; do
             certs=$("$APKSIGNER" verify --print-certs "$apk")
-            digest=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' <<< "$certs")
-            if [ "$digest" != "$AML_CERT_SHA256" ]; then
+            # apksigner 34~36 输出 "Signer #1 certificate ..."，37 起是 "V2 Signer: certificate ..."；所有签名证书都必须是正式证书
+            digests=$(sed -n 's/^.*certificate SHA-256 digest: //p' <<< "$certs" | sort -u)
+            if [ "$digests" != "$AML_CERT_SHA256" ]; then
               echo "$certs"
-              echo "::error::$(basename "$apk") is signed with ${digest:-an unknown certificate}, expected $AML_CERT_SHA256"
+              echo "::error::$(basename "$apk") is signed with ${digests:-an unknown certificate}, expected $AML_CERT_SHA256"
               exit 1
             fi
-            echo "$(basename "$apk"): $digest"
+            echo "$(basename "$apk"): $digests"
           done
 
       - name: Publish GitHub release
