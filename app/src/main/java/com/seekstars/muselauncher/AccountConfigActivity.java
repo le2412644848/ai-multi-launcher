@@ -13,11 +13,6 @@ import android.text.InputType;
 import android.text.TextUtils;
 import android.text.TextWatcher;
 import android.view.View;
-import android.webkit.HttpAuthHandler;
-import android.webkit.WebResourceError;
-import android.webkit.WebResourceRequest;
-import android.webkit.WebView;
-import android.webkit.WebViewClient;
 import android.widget.EditText;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -26,8 +21,12 @@ import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.appcompat.app.AppCompatActivity;
 
+import java.io.IOException;
+import java.net.HttpURLConnection;
 import java.net.InetSocketAddress;
+import java.net.Proxy;
 import java.net.Socket;
+import java.net.URL;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -84,13 +83,10 @@ public class AccountConfigActivity extends AppCompatActivity {
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private Runnable timeoutRunnable;
-    private WebView testWebView;
     private boolean testing = false;
     private boolean detecting = false;
     /** proxy_save 调试模式：测活通过后自动入库（免触摸配置代理） */
     private boolean pendingSave = false;
-    /** 测活时代理 URL 内嵌的账密（供 407 挑战应答） */
-    private String[] testCreds;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -229,14 +225,7 @@ public class AccountConfigActivity extends AppCompatActivity {
     @Override
     protected void onDestroy() {
         cancelImageImport();
-        if (testWebView != null) {
-            testWebView.destroy();
-            testWebView = null;
-        }
         handler.removeCallbacksAndMessages(null);
-        // 恢复当前账号的代理（测活时临时改过全局代理）
-        Account cur = store.findById(store.getCurrentId());
-        ProxyHelper.apply(cur != null ? cur.proxy : "");
         super.onDestroy();
     }
 
@@ -597,53 +586,45 @@ public class AccountConfigActivity extends AppCompatActivity {
         testBtn.setText(R.string.config_proxy_testing);
         testStatus.setText("");
 
-        // 临时应用被测代理
-        ProxyHelper.apply(proxy);
-        testCreds = parseProxyCreds(proxy);
-        final long start = SystemClock.uptimeMillis();
-
-        testWebView = new WebView(this);
-        testWebView.setWebViewClient(new WebViewClient() {
-            @Override
-            public void onPageFinished(WebView v, String url) {
-                finishTest(true, null, SystemClock.uptimeMillis() - start);
-            }
-
-            @Override
-            public void onReceivedError(WebView v, WebResourceRequest request,
-                                        WebResourceError error) {
-                if (request.isForMainFrame()) {
-                    finishTest(false, String.valueOf(error.getDescription()), 0);
-                }
-            }
-
-            @Override
-            public void onReceivedHttpAuthRequest(WebView v, HttpAuthHandler handler,
-                                                  String host, String realm) {
-                // 代理 407 挑战：用 URL 内嵌账密应答（ProxyConfig 不支持内嵌凭证时的兜底）
-                if (testCreds != null) {
-                    handler.proceed(testCreds[0], testCreds[1]);
-                } else {
-                    handler.cancel();
-                }
-            }
-        });
+        // 只在后台线程经被测代理直接请求测试地址；不动 WebView 全局代理（那会让所有账号的页面临时改走被测代理）
         timeoutRunnable = () -> finishTest(false, null, 0);
         handler.postDelayed(timeoutRunnable, TEST_TIMEOUT_MS);
-        testWebView.loadUrl(TEST_URL);
+        new Thread(() -> {
+            long start = SystemClock.uptimeMillis();
+            String err = null;
+            try {
+                probeProxy(proxy);
+            } catch (Exception e) {
+                err = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
+            }
+            final String fErr = err;
+            final long ms = SystemClock.uptimeMillis() - start;
+            runOnUiThread(() -> finishTest(fErr == null, fErr, ms));
+        }, "proxy-test").start();
     }
 
-    /** 从代理地址解析 [user, pass]，无凭证返回 null */
-    private static String[] parseProxyCreds(String p) {
-        int at = p.indexOf('@');
-        if (at < 0) return null;
-        String head = p.substring(0, at);
-        int si = head.indexOf("://");
-        String creds = si >= 0 ? head.substring(si + 3) : head;
-        if (creds.isEmpty()) return null;
-        int c = creds.indexOf(':');
-        if (c < 0) return new String[]{creds, ""};
-        return new String[]{creds.substring(0, c), creds.substring(c + 1)};
+    private void probeProxy(String raw) throws IOException {
+        MediaDownloadHelper.ProxySpec spec = MediaDownloadHelper.parseProxy(raw);
+        if (spec == null) throw new IOException(getString(R.string.config_proxy_unsupported_address));
+        ProxyAuthenticator.set(spec.user, spec.pass);
+        HttpURLConnection conn = null;
+        try {
+            Proxy p = new Proxy(spec.type, InetSocketAddress.createUnresolved(spec.host, spec.port));
+            conn = (HttpURLConnection) new URL(TEST_URL).openConnection(p);
+            if (spec.type == Proxy.Type.HTTP && spec.user != null) {
+                String cred = spec.user + ":" + spec.pass;
+                conn.setRequestProperty("Proxy-Authorization", "Basic "
+                        + java.util.Base64.getEncoder().encodeToString(cred.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+            }
+            conn.setConnectTimeout((int) TEST_TIMEOUT_MS);
+            conn.setReadTimeout((int) TEST_TIMEOUT_MS);
+            conn.setInstanceFollowRedirects(false);
+            int code = conn.getResponseCode();
+            if (code != 204 && code != 200) throw new IOException("HTTP " + code);
+        } finally {
+            ProxyAuthenticator.clear();
+            if (conn != null) conn.disconnect();
+        }
     }
 
     // ---------- Clash 端口探测 ----------
@@ -689,10 +670,6 @@ public class AccountConfigActivity extends AppCompatActivity {
         if (!testing) return;
         testing = false;
         handler.removeCallbacks(timeoutRunnable);
-        if (testWebView != null) {
-            testWebView.destroy();
-            testWebView = null;
-        }
         testBtn.setEnabled(true);
         testBtn.setText(R.string.config_proxy_test);
         if (ok) {

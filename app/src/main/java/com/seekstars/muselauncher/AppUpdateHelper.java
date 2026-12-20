@@ -10,10 +10,8 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.net.Authenticator;
 import java.net.HttpURLConnection;
 import java.net.InetSocketAddress;
-import java.net.PasswordAuthentication;
 import java.net.Proxy;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
@@ -360,18 +358,17 @@ public final class AppUpdateHelper {
             String urlStr, String proxyUrl, String accept,
             int connectTimeoutMs, int readTimeoutMs) throws IOException {
         MediaDownloadHelper.ProxySpec proxySpec = MediaDownloadHelper.parseProxy(proxyUrl);
-        if (proxySpec != null && proxySpec.user != null) {
-            System.setProperty("jdk.http.auth.tunneling.disabledSchemes", "");
-            Authenticator.setDefault(new Authenticator() {
-                @Override
-                protected PasswordAuthentication getPasswordAuthentication() {
-                    if (getRequestorType() == RequestorType.PROXY) {
-                        return new PasswordAuthentication(proxySpec.user, proxySpec.pass.toCharArray());
-                    }
-                    return null;
-                }
-            });
+        ProxyAuthenticator.set(proxySpec != null ? proxySpec.user : null, proxySpec != null ? proxySpec.pass : null);
+        try {
+            return openConnectionWithRedirects(urlStr, proxySpec, accept, connectTimeoutMs, readTimeoutMs);
+        } finally {
+            ProxyAuthenticator.clear();
         }
+    }
+
+    private static HttpURLConnection openConnectionWithRedirects(
+            String urlStr, MediaDownloadHelper.ProxySpec proxySpec, String accept,
+            int connectTimeoutMs, int readTimeoutMs) throws IOException {
 
         String currentUrl = urlStr;
         for (int redirect = 0; redirect < 8; redirect++) {

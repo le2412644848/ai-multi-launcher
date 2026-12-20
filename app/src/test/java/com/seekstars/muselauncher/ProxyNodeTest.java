@@ -137,17 +137,31 @@ public class ProxyNodeTest {
         assertNull(pool.resolveNodeForAccount(a5, all));
     }
 
+    private static List<ProxyRoutes.Route> routesTo(String... targets) {
+        List<ProxyRoutes.Route> out = new java.util.ArrayList<>();
+        for (int i = 0; i < targets.length; i++) {
+            out.add(new ProxyRoutes.Route(i + 1, targets[i], null, ProxyRoutes.Problem.NONE));
+        }
+        return out;
+    }
+
     @Test
-    public void buildsValidMihomoYamlWithListeners() {
+    public void buildsGatewayConfigWithPerAccountUsersAndRules() {
         List<ProxyNode> nodes = ProxyNodeParser.parse("trojan://p1@a.example.com:443#HK01");
-        Map<String, Integer> ports = new LinkedHashMap<>();
-        ports.put("HK01", 18100);
-        String yaml = MihomoCoreManager.buildConfigYaml(nodes, ports);
-        assertTrue(yaml.contains("external-controller: 127.0.0.1:19090"));
+        String yaml = MihomoCoreManager.buildConfigYaml(nodes, routesTo("HK01", "DIRECT"),
+                27890, 27891, "sec", id -> "pw" + id);
+        assertTrue(yaml.contains("external-controller: 127.0.0.1:27891\n"));
+        assertTrue(yaml.contains("secret: \"sec\"\n"));
+        assertTrue(yaml.contains("find-process-mode: off\n"));
         assertTrue(yaml.contains("proxies:\n"));
-        assertTrue(yaml.contains("listeners:\n"));
-        assertTrue(yaml.contains("port: 18100"));
-        assertTrue(yaml.contains("proxy: \"HK01\""));
+        // 只有一个网关入站，按用户认证
+        assertEquals(1, yaml.split("type: mixed", -1).length - 1);
+        assertTrue(yaml.contains("    port: 27890\n    listen: 127.0.0.1\n    udp: false\n    users:\n"));
+        assertTrue(yaml.contains("      - username: a1\n        password: \"pw1\"\n"));
+        assertTrue(yaml.contains("      - username: a2\n        password: \"pw2\"\n"));
+        assertTrue(yaml.contains("  - name: __aml_route_1\n    type: select\n    proxies:\n      - \"HK01\"\n"));
+        assertTrue(yaml.endsWith("rules:\n  - IN-USER,a1,__aml_route_1\n  - IN-USER,a2,__aml_route_2\n  - MATCH,REJECT\n"));
+        assertFalse(yaml.contains("MATCH,DIRECT"));
     }
 
     @Test
@@ -625,10 +639,10 @@ public class ProxyNodeTest {
         // DIRECT/REJECT 等是 mihomo 的保留名，不能直接当节点名
         assertFalse("DIRECT".equals(nodes.get(1).name));
 
-        Map<String, Integer> ports = new LinkedHashMap<>();
-        ports.put(nodes.get(0).name, 18100);
-        String cfg = MihomoCoreManager.buildConfigYaml(nodes, ports);
-        assertTrue(cfg.contains("proxy: \"香港: [IEPL] \\\"A\\\" \\\\x #1\""));
+        String cfg = MihomoCoreManager.buildConfigYaml(nodes, routesTo(nodes.get(0).name), 1, 2, "s", id -> "p");
+        // 节点名只出现在带引号的组成员里，规则里只有安全的组名
+        assertTrue(cfg.contains("      - \"香港: [IEPL] \\\"A\\\" \\\\x #1\"\n"));
+        assertTrue(cfg.contains("  - IN-USER,a1,__aml_route_1\n"));
     }
 
     // ------------------------------------------------------------------ 节点分配
@@ -847,45 +861,39 @@ public class ProxyNodeTest {
     // ------------------------------------------------------------------ Mihomo 配置 / 订阅拉取辅助
 
     @Test
-    public void configSkipsDuplicateNamesAndDanglingListeners() {
+    public void configSkipsDuplicateNamesAndHasNoGatewayWithoutAccounts() {
         List<ProxyNode> nodes = new java.util.ArrayList<>(ProxyNodeParser.parse(
                 "trojan://p@a.example.com:443#A\ntrojan://p@b.example.com:443#B"));
         ProxyNode dup = ProxyNodeParser.parseSingleUri("trojan://p@dup.example.com:443#A");
         nodes.add(dup);
-        Map<String, Integer> ports = new LinkedHashMap<>();
-        ports.put("A", 18100);
-        ports.put("Ghost", 18101);
-        String cfg = MihomoCoreManager.buildConfigYaml(nodes, ports);
+        String cfg = MihomoCoreManager.buildConfigYaml(nodes, routesTo("A"), 1, 2, "s", id -> "p");
         assertFalse(cfg.contains("dup.example.com"));
-        assertFalse(cfg.contains("Ghost"));
-        assertFalse(cfg.contains("18101"));
-        assertTrue(cfg.contains("port: 18100"));
-        assertTrue(cfg.endsWith("rules:\n  - MATCH,DIRECT\n"));
+        assertTrue(cfg.contains("b.example.com"));
 
-        String noListeners = MihomoCoreManager.buildConfigYaml(nodes, new LinkedHashMap<String, Integer>());
-        assertFalse(noListeners.contains("listeners:"));
+        // 只为测速启动核心（没有账号）：没有入站，规则全部拒绝
+        String noAccounts = MihomoCoreManager.buildConfigYaml(nodes, new java.util.ArrayList<>(), 1, 2, "s", id -> "p");
+        assertFalse(noAccounts.contains("listeners:"));
+        assertFalse(noAccounts.contains("proxy-groups:"));
+        assertTrue(noAccounts.endsWith("rules:\n  - MATCH,REJECT\n"));
     }
 
     @Test
-    public void listenerPortsStayStableAcrossReloads() {
-        List<ProxyNode> nodes = ProxyNodeParser.parse(
-                "trojan://p@a.example.com:443#A\ntrojan://p@b.example.com:443#B\ntrojan://p@c.example.com:443#C");
-        java.util.Set<String> order = new java.util.LinkedHashSet<>(Arrays.asList("A", "B", "C"));
-        Map<String, Integer> first = MihomoCoreManager.allocatePorts(order, nodes, null);
-        assertEquals(Integer.valueOf(18100), first.get("A"));
-        assertEquals(Integer.valueOf(18101), first.get("B"));
-        assertEquals(Integer.valueOf(18102), first.get("C"));
+    public void configAppendsManualProxiesAfterNodes() {
+        List<ProxyNode> nodes = ProxyNodeParser.parse("trojan://p@a.example.com:443#A");
+        String manual = ProxyRoutes.manualProxyYaml(ProxyRoutes.manualOutboundName(9), "socks5://u:p@10.0.0.2:1080");
+        List<ProxyRoutes.Route> routes = new java.util.ArrayList<>();
+        routes.add(new ProxyRoutes.Route(9, ProxyRoutes.manualOutboundName(9), manual, ProxyRoutes.Problem.NONE));
+        String cfg = MihomoCoreManager.buildConfigYaml(nodes, routes, 1, 2, "s", id -> "p");
+        assertTrue(cfg.indexOf("a.example.com") < cfg.indexOf("10.0.0.2"));
+        assertTrue(cfg.contains("      - \"__aml_manual_9\"\n"));
+    }
 
-        // A 被删除、优先级顺序变化、新增 D：B / C 的端口不变，D 复用空出来的端口
-        List<ProxyNode> next = new java.util.ArrayList<>(nodes.subList(1, 3));
-        next.add(ProxyNodeParser.parseSingleUri("trojan://p@d.example.com:443#D"));
-        java.util.Set<String> order2 = new java.util.LinkedHashSet<>(Arrays.asList("D", "C", "B", "A"));
-        Map<String, Integer> second = MihomoCoreManager.allocatePorts(order2, next, first);
-        assertEquals(Integer.valueOf(18101), second.get("B"));
-        assertEquals(Integer.valueOf(18102), second.get("C"));
-        assertEquals(Integer.valueOf(18100), second.get("D"));
-        assertFalse(second.containsKey("A"));
-        assertEquals(3, new java.util.HashSet<>(second.values()).size());
+    @Test
+    public void randomTokensAreUrlSafeAndUnique() {
+        String a = MihomoCoreManager.randomToken();
+        String b = MihomoCoreManager.randomToken();
+        assertFalse(a.equals(b));
+        assertTrue(a.matches("[A-Za-z0-9_-]{20,}"));
     }
 
     @Test
@@ -1566,7 +1574,7 @@ public class ProxyNodeTest {
     @Test
     public void buildConfigYamlEnablesUnifiedDelayAndHttp204Url() {
         List<ProxyNode> nodes = ProxyNodeParser.parse("trojan://p@a.example.com:443#SG-01\n");
-        String yaml = MihomoCoreManager.buildConfigYaml(nodes, new LinkedHashMap<String, Integer>());
+        String yaml = MihomoCoreManager.buildConfigYaml(nodes, routesTo("SG-01"), 1, 2, "s", id -> "p");
         assertTrue(yaml.contains("unified-delay: true"));
         assertTrue(yaml.contains("tcp-concurrent: true"));
         assertTrue(yaml.contains("proxy-server-nameserver:"));

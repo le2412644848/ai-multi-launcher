@@ -7,15 +7,14 @@ import androidx.webkit.WebViewFeature;
 import java.util.concurrent.Executor;
 
 /**
- * 按账号应用/清除 WebView 代理。
- * ProxyController 是 App 级全局开关，本应用同一时刻只有一个账号在前台，切换时应用对应代理即可。
- * proxy 为空表示清除覆盖，走系统网络。
+ * WebView 全局代理（ProxyController 是 App 级设置，对所有 WebView 生效）。
+ * 需要代理时始终指向本地网关，且不追加直连兜底：网关不可用时页面直接打不开，
+ * 而不是悄悄改走本机网络暴露真实 IP。各账号走哪个出口由网关按代理认证用户名分流。
  */
 public class ProxyHelper {
 
-    private static ProxyController controller;
     private static final Executor EXEC = Runnable::run;
-    /** 记录最近一次已下发给 ProxyController 的归一化值，避免 onResume 重复重置网络栈 */
+    /** 最近一次已下发的值（"" = 已清除），避免重复设置导致 WebView 重置网络栈 */
     private static String lastApplied;
 
     private ProxyHelper() {
@@ -25,35 +24,46 @@ public class ProxyHelper {
         return WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE);
     }
 
-    public static void apply(String proxy) {
-        if (!supported()) return;
-        String trimmed = proxy == null ? "" : proxy.trim();
-        String target = trimmed.isEmpty() ? "" : normalize(trimmed);
-        if (target.equals(lastApplied)) return;
-        try {
-            if (controller == null) controller = ProxyController.getInstance();
-            if (target.isEmpty()) {
-                controller.clearProxyOverride(EXEC, () -> {
-                });
-                lastApplied = "";
-                return;
-            }
-            ProxyConfig config = new ProxyConfig.Builder()
-                    .addProxyRule(target)
-                    .addDirect()
-                    .build();
-            controller.setProxyOverride(config, EXEC, () -> {
-            });
-            lastApplied = target;
-        } catch (Exception ignored) {
+    /** 所有 WebView 走本地网关；onApplied 在设置生效后（或无需变更时立即）回调，可为 null。 */
+    public static void applyGateway(String gatewayUrl, Runnable onApplied) {
+        String target = gatewayUrl == null ? "" : gatewayUrl.trim();
+        if (target.isEmpty() || !supported() || target.equals(lastApplied)) {
+            run(onApplied);
+            return;
         }
+        try {
+            ProxyConfig config = new ProxyConfig.Builder().addProxyRule(target).build();
+            ProxyController.getInstance().setProxyOverride(config, EXEC, () -> run(onApplied));
+            lastApplied = target;
+        } catch (Exception e) {
+            run(onApplied);
+        }
+    }
+
+    /** 清除覆盖，走系统网络（仅在没有任何账号需要代理时使用）。 */
+    public static void clear(Runnable onApplied) {
+        if (!supported() || "".equals(lastApplied)) {
+            run(onApplied);
+            return;
+        }
+        try {
+            ProxyController.getInstance().clearProxyOverride(EXEC, () -> run(onApplied));
+            lastApplied = "";
+        } catch (Exception e) {
+            run(onApplied);
+        }
+    }
+
+    private static void run(Runnable r) {
+        if (r != null) r.run();
     }
 
     /** 统一代理地址格式：补全 scheme（默认 http） */
     public static String normalize(String p) {
         String lower = p.toLowerCase();
         if (lower.startsWith("http://") || lower.startsWith("https://")
-                || lower.startsWith("socks5://") || lower.startsWith("socks4://")) {
+                || lower.startsWith("socks5://") || lower.startsWith("socks5h://")
+                || lower.startsWith("socks4://") || lower.startsWith("socks://")) {
             return p;
         }
         return "http://" + p;

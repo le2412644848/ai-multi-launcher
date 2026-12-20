@@ -453,4 +453,9 @@
     <string name="team_auto_steps_label">最大自主步数</string>
     <string name="team_auto_steps_fmt">%d 步</string>
     <string name="team_auto_allow_assign">允许总管动态分配/调整专员角色</string>
+    <string name="error_proxy_node_missing">该账号设置为走代理节点，但当前没有可用节点。为保护真实 IP 已阻止直连，请导入节点或换一个节点。</string>
+    <string name="error_proxy_manual_invalid">该账号的手动代理地址无效或不受支持，已阻止直连。</string>
+    <string name="error_proxy_core_fmt">代理核心异常：%1$s</string>
+    <string name="toast_download_blocked_proxied">下载失败。系统下载器不走该账号的代理、会暴露真实 IP，已跳过。</string>
+    <string name="config_proxy_unsupported_address">不支持的代理地址（可测试 http / socks5）</string>
 </resources>

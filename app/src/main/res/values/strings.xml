@@ -453,4 +453,9 @@
     <string name="team_auto_steps_label">Max autonomous steps</string>
     <string name="team_auto_steps_fmt">%d steps</string>
     <string name="team_auto_allow_assign">Let the Chief assign or change specialist roles</string>
+    <string name="error_proxy_node_missing">This account is set to use a proxy node, but no usable node is available. Direct connection is blocked to protect your real IP. Import nodes or pick another node.</string>
+    <string name="error_proxy_manual_invalid">This account\'s manual proxy address is invalid or unsupported. Direct connection is blocked.</string>
+    <string name="error_proxy_core_fmt">Proxy core error: %1$s</string>
+    <string name="toast_download_blocked_proxied">Download failed. The system downloader was skipped because it would bypass this account\'s proxy and expose your real IP.</string>
+    <string name="config_proxy_unsupported_address">Unsupported proxy address (http / socks5 can be tested)</string>
 </resources>

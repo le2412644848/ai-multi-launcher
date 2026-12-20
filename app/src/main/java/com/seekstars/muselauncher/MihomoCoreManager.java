@@ -2,6 +2,7 @@ package com.seekstars.muselauncher;
 
 import android.content.Context;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.BufferedReader;
@@ -15,16 +16,21 @@ import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.net.ConnectException;
 import java.net.HttpURLConnection;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.MalformedURLException;
+import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
 import java.net.URL;
 import java.net.URLEncoder;
 import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
+import java.security.SecureRandom;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -32,6 +38,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -45,15 +52,15 @@ import javax.net.ssl.SSLException;
 /**
  * 内置 mihomo 代理核心进程管理器：
  * - 从 nativeLibraryDir 启动 libmihomo.so（Android 10+ SELinux 允许 execve）
- * - 为每个活跃节点分配独立本地 127.0.0.1:<port> mixed 入站，确保多账号各自走独立节点
- * - 通过 127.0.0.1:19090 REST API 支持热重载与节点真实延迟测速
+ * - 所有 WebView 共用一个需要认证的本地网关（mixed 入站），每个账号用自己的用户名接入，
+ *   mihomo 按 IN-USER 规则送到各自的出站，多账号可同时走不同出口；找不到出站一律 REJECT
+ * - 网关与控制端口每个进程随机挑选空闲端口，控制接口带随机 secret，本机其他 App 无法借用或篡改
+ * - 通过 REST API 支持热重载与节点真实延迟测速
  * - 保留核心最近的输出（getLastCoreLog），核心意外退出时自动拉起
  */
 public final class MihomoCoreManager {
 
-    private static final int CONTROLLER_PORT = 19090;
-    private static final int LISTENER_BASE_PORT = 18100;
-    private static final int MAX_LISTENERS = 64;
+    private static final String LOOPBACK = "127.0.0.1";
     /** 与 FlClash / Clash Meta 一致使用 HTTP 204，避免额外远端 TLS 握手拉高测速延迟 */
     static final String DELAY_TEST_URL = "http://www.gstatic.com/generate_204";
 
@@ -88,7 +95,17 @@ public final class MihomoCoreManager {
     private long processStartedAt;
     /** 上一次根据节点池拼出的配置（校验前），用于判断是否需要重新校验/重载 */
     private String lastConfigYaml = "";
-    private final Map<String, Integer> nodePortMap = new LinkedHashMap<>();
+    /** lastConfigYaml 校验后（剔除核心不认的节点/手动代理）实际生效的路由 */
+    private Map<Long, ProxyRoutes.Route> lastValidatedRoutes = Collections.emptyMap();
+
+    // 主线程会读取网关信息与凭证（WebView 代理认证回调），这些字段不走 this 锁，避免被耗时的同步过程卡住
+    private final Object portLock = new Object();
+    private volatile int gatewayPort;
+    private volatile int controllerPort;
+    private final String secret = randomToken();
+    private final Map<Long, String> passwords = new ConcurrentHashMap<>();
+    private volatile Map<Long, ProxyRoutes.Route> activeRoutes = Collections.emptyMap();
+    private volatile boolean gatewayRequired;
 
     private File lastBin;
     private File lastWorkDir;
@@ -170,39 +187,48 @@ public final class MihomoCoreManager {
     }
 
     /**
-     * 同步节点配置并确保 mihomo 核心正在运行（在后台线程调用）。
-     * 返回 true 表示核心就绪。
+     * 确保核心带着这些节点运行（导入订阅、测速、故障转移用）：即使没有账号走代理也会启动。
+     * 在后台线程调用，返回核心是否就绪。
      */
     public synchronized boolean syncAndEnsureRunning(
             Context ctx, List<ProxyNode> allNodes, List<Account> accounts, NodePoolStore poolStore) {
-        if (allNodes == null || allNodes.isEmpty()) {
+        return sync(ctx, allNodes, accounts, poolStore, true, 0);
+    }
+
+    /**
+     * 按账号路由同步：有账号需要网关才运行核心，否则停掉核心。在后台线程调用，返回核心是否就绪。
+     * 之后由调用方按 {@link #isGatewayRequired()} 设置或清除 WebView 全局代理。
+     */
+    public synchronized boolean syncRouting(
+            Context ctx, List<ProxyNode> allNodes, List<Account> accounts, NodePoolStore poolStore) {
+        return sync(ctx, allNodes, accounts, poolStore, false, 0);
+    }
+
+    private boolean sync(Context ctx, List<ProxyNode> allNodes, List<Account> accounts, NodePoolStore poolStore,
+                         boolean runForNodes, int attempt) {
+        final List<Account> accs = accounts != null ? accounts : new ArrayList<>();
+        List<ProxyNode> usable = allNodes != null ? new ArrayList<>(allNodes) : new ArrayList<>();
+        Set<Long> rejectedManual = new HashSet<>();
+        Map<Long, ProxyRoutes.Route> routes = planRoutes(accs, usable, poolStore, rejectedManual);
+        boolean needGateway = ProxyRoutes.needsGateway(routes);
+        gatewayRequired = needGateway;
+        if (!needGateway && (!runForNodes || usable.isEmpty())) {
             stop();
-            nodePortMap.clear();
             lastConfigYaml = "";
+            activeRoutes = routes;
+            lastError = "";
             return false;
         }
         File bin = getBinaryFile(ctx);
         if (!bin.exists()) {
+            activeRoutes = routes;
             fail("未找到内置代理核心 libmihomo.so / bundled core binary missing");
             return false;
         }
-
-        // 确定需要分配独立本地端口的节点：优先所有账号绑定/分配到的节点，其次池中前 N 个节点
-        Set<String> prioritized = new LinkedHashSet<>();
-        if (accounts != null && poolStore != null) {
-            for (Account a : accounts) {
-                ProxyNode resolved = poolStore.resolveNodeForAccount(a, accounts);
-                if (resolved != null) prioritized.add(resolved.name);
-            }
-        }
-        for (ProxyNode n : allNodes) {
-            if (prioritized.size() >= MAX_LISTENERS) break;
-            prioritized.add(n.name);
-        }
-
-        List<ProxyNode> usable = new ArrayList<>(allNodes);
-        Map<String, Integer> nextMap = allocatePorts(prioritized, usable, nodePortMap);
-        String yaml = buildConfigYaml(usable, nextMap);
+        ensurePorts();
+        final int gw = gatewayPort;
+        final int ctl = controllerPort;
+        String yaml = buildConfigYaml(usable, routes.values(), gw, ctl, secret, this::passwordFor);
         File workDir = new File(ctx.getFilesDir(), "mihomo");
         if (!workDir.exists()) workDir.mkdirs();
         File configFile = new File(workDir, "config.yaml");
@@ -216,6 +242,7 @@ public final class MihomoCoreManager {
             int dropped = 0;
             while (true) {
                 if (!writeUtf8(candidate, candidateYaml)) {
+                    activeRoutes = routes;
                     fail("写入配置失败 / cannot write config: " + candidate.getAbsolutePath());
                     return false;
                 }
@@ -223,31 +250,42 @@ public final class MihomoCoreManager {
                 if (problem == null) break;
                 int badIndex = badProxyIndex(problem);
                 List<ProxyNode> emitted = emittedNodes(usable);
-                if (badIndex < 0 || badIndex >= emitted.size() || dropped >= MAX_DROPPED_NODES
-                        || emitted.size() <= 1) {
+                List<ProxyRoutes.Route> manuals = manualRoutes(routes.values());
+                if (badIndex < 0 || badIndex >= emitted.size() + manuals.size() || dropped >= MAX_DROPPED_NODES) {
                     candidate.delete();
+                    activeRoutes = routes;
                     fail("配置校验失败 / config rejected: " + problem);
                     return false;
                 }
-                // mihomo 不认识的节点（协议/参数不支持）只剔除它自己，其余节点照常可用
-                ProxyNode bad = emitted.get(badIndex);
-                appendLog("[launcher] skip node \"" + bad.name + "\": " + problem);
-                usable.remove(bad);
+                if (badIndex < emitted.size()) {
+                    // mihomo 不认识的节点（协议/参数不支持）只剔除它自己，其余节点照常可用
+                    ProxyNode bad = emitted.get(badIndex);
+                    appendLog("[launcher] skip node \"" + bad.name + "\": " + problem);
+                    usable.remove(bad);
+                } else {
+                    ProxyRoutes.Route bad = manuals.get(badIndex - emitted.size());
+                    appendLog("[launcher] manual proxy of account " + bad.accountId + " rejected: " + problem);
+                    rejectedManual.add(bad.accountId);
+                }
                 dropped++;
-                nextMap = allocatePorts(prioritized, usable, nodePortMap);
-                candidateYaml = buildConfigYaml(usable, nextMap);
+                routes = planRoutes(accs, usable, poolStore, rejectedManual);
+                candidateYaml = buildConfigYaml(usable, routes.values(), gw, ctl, secret, this::passwordFor);
             }
             if (!candidate.renameTo(configFile)) {
                 if (!writeUtf8(configFile, candidateYaml)) {
+                    activeRoutes = routes;
                     fail("写入配置失败 / cannot write config: " + configFile.getAbsolutePath());
                     return false;
                 }
                 candidate.delete();
             }
             lastConfigYaml = yaml;
-            nodePortMap.clear();
-            nodePortMap.putAll(nextMap);
+            lastValidatedRoutes = routes;
+        } else {
+            routes = lastValidatedRoutes;
         }
+        Map<Long, ProxyRoutes.Route> previous = activeRoutes;
+        activeRoutes = routes;
         lastBin = bin;
         lastWorkDir = workDir;
         lastConfigFile = configFile;
@@ -256,19 +294,122 @@ public final class MihomoCoreManager {
             if (!configChanged && isControllerReady()) return true;
             if (reloadViaApi(configFile.getAbsolutePath())) {
                 lastError = "";
+                closeConnectionsOfChangedRoutes(previous, routes);
                 return true;
             }
             stopAndWait();
         }
 
-        return startProcess(bin, workDir, configFile);
+        if (startProcess(bin, workDir, configFile)) return true;
+        if (attempt == 0 && looksLikePortConflict()) {
+            // 端口被别的程序占了：换一组端口重来（调用方会重新下发网关地址）
+            appendLog("[launcher] port in use, picking new ports");
+            synchronized (portLock) {
+                gatewayPort = 0;
+                controllerPort = 0;
+            }
+            lastConfigYaml = "";
+            return sync(ctx, allNodes, accounts, poolStore, runForNodes, attempt + 1);
+        }
+        return false;
     }
 
-    public synchronized String getLocalProxyForNode(String nodeName) {
-        if (nodeName == null || nodeName.isEmpty()) return "";
-        Integer port = nodePortMap.get(nodeName);
-        if (port == null) return "";
-        return "http://127.0.0.1:" + port;
+    private static Map<Long, ProxyRoutes.Route> planRoutes(
+            List<Account> accounts, List<ProxyNode> usable, NodePoolStore poolStore, Set<Long> rejectedManual) {
+        Set<String> usableNames = new HashSet<>();
+        for (ProxyNode n : emittedNodes(usable)) usableNames.add(n.name);
+        Map<Long, ProxyRoutes.Route> routes = ProxyRoutes.plan(accounts, a -> {
+            ProxyNode n = poolStore != null ? poolStore.resolveNodeForAccount(a, accounts) : null;
+            return n != null && usableNames.contains(n.name) ? n : null;
+        });
+        for (Long id : rejectedManual) {
+            ProxyRoutes.Route r = routes.get(id);
+            if (r != null) routes.put(id, r.rejected(ProxyRoutes.Problem.MANUAL_INVALID));
+        }
+        return routes;
+    }
+
+    private static List<ProxyRoutes.Route> manualRoutes(Collection<ProxyRoutes.Route> routes) {
+        List<ProxyRoutes.Route> out = new ArrayList<>();
+        for (ProxyRoutes.Route r : routes) {
+            if (r.manualYaml != null) out.add(r);
+        }
+        return out;
+    }
+
+    private boolean looksLikePortConflict() {
+        String log = getLastCoreLog().toLowerCase(Locale.ROOT);
+        return log.contains("address already in use") || log.contains("bind:");
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // 网关信息（主线程可调用，不持有 this 锁）
+    // ---------------------------------------------------------------------------------------------
+
+    /** 最近一次同步后 WebView 是否应当走网关。核心没起来也要走：失败即打不开，不回落直连。 */
+    public boolean isGatewayRequired() {
+        return gatewayRequired;
+    }
+
+    /** WebView 全局代理地址（不含凭证）。 */
+    public String gatewayProxyUrl() {
+        ensurePorts();
+        return "http://" + LOOPBACK + ":" + gatewayPort;
+    }
+
+    /** 账号应答网关代理认证用的 [用户名, 密码]；不需要网关或 host 不是本机时返回 null。 */
+    public String[] gatewayCredentials(long accountId, String host) {
+        if (!gatewayRequired || host == null) return null;
+        if (!LOOPBACK.equals(host) && !"localhost".equalsIgnoreCase(host)) return null;
+        return new String[]{ProxyRoutes.userFor(accountId), passwordFor(accountId)};
+    }
+
+    /** Java 侧请求（原生下载、更新检查）用的带凭证网关地址；不需要网关时返回 ""（直连）。 */
+    public String proxyUrlForAccount(long accountId) {
+        if (!gatewayRequired) return "";
+        ensurePorts();
+        return "http://" + ProxyRoutes.userFor(accountId) + ":" + passwordFor(accountId)
+                + "@" + LOOPBACK + ":" + gatewayPort;
+    }
+
+    /** 该账号的流量是否经过代理（系统 DownloadManager 不走 App 代理，这类账号不能拿它兜底）。 */
+    public boolean isProxiedAccount(long accountId) {
+        if (!gatewayRequired) return false;
+        ProxyRoutes.Route r = activeRoutes.get(accountId);
+        return r == null || !r.isDirect();
+    }
+
+    /** 最近一次生效的账号路由；账号还没进入路由表时返回 null。 */
+    public ProxyRoutes.Route routeFor(long accountId) {
+        return activeRoutes.get(accountId);
+    }
+
+    private void ensurePorts() {
+        synchronized (portLock) {
+            if (gatewayPort == 0) gatewayPort = freePort(0);
+            if (controllerPort == 0 || controllerPort == gatewayPort) controllerPort = freePort(gatewayPort);
+        }
+    }
+
+    private static int freePort(int avoid) {
+        for (int i = 0; i < 5; i++) {
+            try (ServerSocket s = new ServerSocket(0, 1, InetAddress.getByName(LOOPBACK))) {
+                int p = s.getLocalPort();
+                if (p != avoid) return p;
+            } catch (IOException ignored) {
+            }
+        }
+        return avoid == 27890 ? 27891 : 27890;
+    }
+
+    private String passwordFor(long accountId) {
+        return passwords.computeIfAbsent(accountId, k -> randomToken());
+    }
+
+    static String randomToken() {
+        byte[] b = new byte[18];
+        new SecureRandom().nextBytes(b);
+        return java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(b);
     }
 
     /** 会被写进配置的节点（有内容且名称不重复），顺序与 mihomo 报错里的 "proxy N" 下标一致。 */
@@ -283,42 +424,16 @@ public final class MihomoCoreManager {
         return out;
     }
 
-    /**
-     * 给节点分配本地端口。已有端口的节点保持原端口不变，
-     * 这样增删节点/账号后热重载不会让其它账号正在使用的本地代理地址发生变化。
-     */
-    static Map<String, Integer> allocatePorts(
-            Set<String> prioritized, List<ProxyNode> usable, Map<String, Integer> previous) {
-        Set<String> valid = new HashSet<>();
-        for (ProxyNode n : emittedNodes(usable)) valid.add(n.name);
-        Map<String, Integer> next = new LinkedHashMap<>();
-        Set<Integer> taken = new HashSet<>();
-        List<String> pending = new ArrayList<>();
-        for (String name : prioritized) {
-            if (!valid.contains(name) || next.containsKey(name)) continue;
-            if (next.size() + pending.size() >= MAX_LISTENERS) break;
-            Integer old = previous != null ? previous.get(name) : null;
-            if (old != null && old >= LISTENER_BASE_PORT && old < LISTENER_BASE_PORT + MAX_LISTENERS
-                    && taken.add(old)) {
-                next.put(name, old);
-            } else {
-                pending.add(name);
-            }
-        }
-        int port = LISTENER_BASE_PORT;
-        for (String name : pending) {
-            while (taken.contains(port)) port++;
-            taken.add(port);
-            next.put(name, port);
-        }
-        return next;
+    interface PasswordSource {
+        String passwordFor(long accountId);
     }
 
     /**
-     * 拼装 mihomo 配置：每个活跃节点绑定一个独立的 mixed 入站端口，无需外部 GeoIP 数据库。
-     * 重名节点只保留第一个、指向不存在节点的入站会被跳过（两者都会让 mihomo 拒绝整份配置）。
+     * 拼装 mihomo 配置：节点 + 手动代理出站、每账号一个 select 组、一个需要认证的网关入站、IN-USER 规则。
+     * 重名节点只保留第一个（会让 mihomo 拒绝整份配置）；无需外部 GeoIP 数据库。
      */
-    static String buildConfigYaml(List<ProxyNode> allNodes, Map<String, Integer> listenerPorts) {
+    static String buildConfigYaml(List<ProxyNode> allNodes, Collection<ProxyRoutes.Route> routes,
+                                  int gatewayPort, int controllerPort, String secret, PasswordSource passwords) {
         StringBuilder sb = new StringBuilder();
         sb.append("allow-lan: false\n");
         sb.append("mode: rule\n");
@@ -326,7 +441,9 @@ public final class MihomoCoreManager {
         sb.append("ipv6: false\n");
         sb.append("unified-delay: true\n");
         sb.append("tcp-concurrent: true\n");
-        sb.append("external-controller: 127.0.0.1:").append(CONTROLLER_PORT).append('\n');
+        sb.append("find-process-mode: off\n");
+        sb.append("external-controller: ").append(LOOPBACK).append(':').append(controllerPort).append('\n');
+        sb.append("secret: ").append(ProxyNodeParser.yamlQuote(secret != null ? secret : "")).append('\n');
         sb.append("geodata-mode: false\n");
         sb.append("dns:\n");
         sb.append("  enable: true\n");
@@ -345,27 +462,29 @@ public final class MihomoCoreManager {
         sb.append("    - 119.29.29.29\n");
         sb.append("    - https://dns.alidns.com/dns-query\n");
         sb.append("    - https://doh.pub/dns-query\n");
-        sb.append("proxies:\n");
-        Set<String> names = new HashSet<>();
-        for (ProxyNode n : emittedNodes(allNodes)) {
-            names.add(n.name);
-            sb.append(n.yamlBlock).append('\n');
+        List<ProxyNode> nodes = emittedNodes(allNodes);
+        List<ProxyRoutes.Route> manuals = routes != null ? manualRoutes(routes) : new ArrayList<>();
+        if (!nodes.isEmpty() || !manuals.isEmpty()) {
+            sb.append("proxies:\n");
+            for (ProxyNode n : nodes) sb.append(n.yamlBlock).append('\n');
+            for (ProxyRoutes.Route r : manuals) sb.append(r.manualYaml);
         }
-        if (listenerPorts != null && !listenerPorts.isEmpty()) {
-            StringBuilder ls = new StringBuilder();
-            int idx = 0;
-            for (Map.Entry<String, Integer> e : listenerPorts.entrySet()) {
-                if (!names.contains(e.getKey()) || e.getValue() == null) continue;
-                ls.append("  - name: in-").append(idx++).append('\n');
-                ls.append("    type: mixed\n");
-                ls.append("    port: ").append(e.getValue()).append('\n');
-                ls.append("    listen: 127.0.0.1\n");
-                ls.append("    proxy: ").append(ProxyNodeParser.yamlQuote(e.getKey())).append('\n');
+        if (routes != null && !routes.isEmpty()) {
+            sb.append(ProxyRoutes.proxyGroupsYaml(routes));
+            sb.append("listeners:\n");
+            sb.append("  - name: gateway\n");
+            sb.append("    type: mixed\n");
+            sb.append("    port: ").append(gatewayPort).append('\n');
+            sb.append("    listen: ").append(LOOPBACK).append('\n');
+            sb.append("    udp: false\n");
+            sb.append("    users:\n");
+            for (ProxyRoutes.Route r : routes) {
+                sb.append("      - username: ").append(ProxyRoutes.userFor(r.accountId)).append('\n');
+                sb.append("        password: ").append(ProxyNodeParser.yamlQuote(
+                        passwords != null ? passwords.passwordFor(r.accountId) : "")).append('\n');
             }
-            if (ls.length() > 0) sb.append("listeners:\n").append(ls);
         }
-        sb.append("rules:\n");
-        sb.append("  - MATCH,DIRECT\n");
+        sb.append(ProxyRoutes.rulesYaml(routes));
         return sb.toString();
     }
 
@@ -450,8 +569,8 @@ public final class MihomoCoreManager {
 
     private boolean startProcess(File bin, File workDir, File configFile) {
         try {
-            if (isPortOpen(CONTROLLER_PORT)) {
-                appendLog("[launcher] port " + CONTROLLER_PORT + " is already in use before start");
+            if (isPortOpen(controllerPort)) {
+                appendLog("[launcher] port " + controllerPort + " is already in use before start");
             }
             ProcessBuilder pb = new ProcessBuilder(
                     bin.getAbsolutePath(),
@@ -575,51 +694,97 @@ public final class MihomoCoreManager {
     }
 
     private boolean reloadViaApi(String configPath) {
-        HttpURLConnection conn = null;
         try {
-            URL url = new URL("http://127.0.0.1:" + CONTROLLER_PORT + "/configs?force=true");
-            conn = (HttpURLConnection) url.openConnection(java.net.Proxy.NO_PROXY);
-            conn.setRequestMethod("PUT");
-            conn.setConnectTimeout(1500);
-            conn.setReadTimeout(5000);
-            conn.setDoOutput(true);
-            conn.setRequestProperty("Content-Type", "application/json");
             JSONObject body = new JSONObject();
             body.put("path", configPath);
-            byte[] bytes = body.toString().getBytes(StandardCharsets.UTF_8);
-            try (OutputStream os = conn.getOutputStream()) {
-                os.write(bytes);
-            }
-            int code = conn.getResponseCode();
-            if (code >= 200 && code < 300) return true;
-            String detail = "";
-            try (InputStream es = conn.getErrorStream()) {
-                if (es != null) detail = new String(readAllBytes(es), StandardCharsets.UTF_8).trim();
-            } catch (Exception ignored) {
-            }
-            appendLog("[launcher] reload failed: HTTP " + code + " " + detail);
-            return false;
+            controllerRequest("PUT", "/configs?force=true", body.toString(), 5000);
+            return true;
         } catch (Exception e) {
-            appendLog("[launcher] reload failed: " + e);
+            appendLog("[launcher] reload failed: " + e.getMessage());
+            return false;
+        }
+    }
+
+    /** 控制端口是否真的是 mihomo 在应答（GET /version 返回 200）。 */
+    private boolean isControllerReady() {
+        HttpURLConnection conn = null;
+        try {
+            conn = (HttpURLConnection) new URL(controllerBase() + "/version")
+                    .openConnection(java.net.Proxy.NO_PROXY);
+            conn.setConnectTimeout(300);
+            conn.setReadTimeout(1000);
+            conn.setRequestProperty("Authorization", "Bearer " + secret);
+            return conn.getResponseCode() == 200;
+        } catch (Exception e) {
             return false;
         } finally {
             if (conn != null) conn.disconnect();
         }
     }
 
-    /** 控制端口是否真的是 mihomo 在应答（GET /version 返回 200）。 */
-    private static boolean isControllerReady() {
+    /** 调用 mihomo REST API（始终直连本机、带 secret）；非 2xx 抛出带服务端说明的异常。 */
+    private String controllerRequest(String method, String path, String jsonBody, int readTimeoutMs)
+            throws IOException {
         HttpURLConnection conn = null;
         try {
-            conn = (HttpURLConnection) new URL("http://127.0.0.1:" + CONTROLLER_PORT + "/version")
-                    .openConnection(java.net.Proxy.NO_PROXY);
-            conn.setConnectTimeout(300);
-            conn.setReadTimeout(1000);
-            return conn.getResponseCode() == 200;
-        } catch (Exception e) {
-            return false;
+            conn = (HttpURLConnection) new URL(controllerBase() + path).openConnection(java.net.Proxy.NO_PROXY);
+            conn.setRequestMethod(method);
+            conn.setConnectTimeout(1500);
+            conn.setReadTimeout(readTimeoutMs);
+            conn.setRequestProperty("Authorization", "Bearer " + secret);
+            if (jsonBody != null) {
+                conn.setDoOutput(true);
+                conn.setRequestProperty("Content-Type", "application/json");
+                try (OutputStream os = conn.getOutputStream()) {
+                    os.write(jsonBody.getBytes(StandardCharsets.UTF_8));
+                }
+            }
+            int code = conn.getResponseCode();
+            if (code >= 200 && code < 300) {
+                try (InputStream is = conn.getInputStream()) {
+                    return is != null ? new String(readAllBytes(is), StandardCharsets.UTF_8) : "";
+                }
+            }
+            String detail = "";
+            try (InputStream es = conn.getErrorStream()) {
+                if (es != null) detail = new String(readAllBytes(es), StandardCharsets.UTF_8).trim();
+            } catch (Exception ignored) {
+            }
+            throw new IOException("HTTP " + code + " " + detail);
         } finally {
             if (conn != null) conn.disconnect();
+        }
+    }
+
+    /**
+     * 热重载不会断开已建立的连接：路由变了的账号要主动关掉它在网关上的旧连接，
+     * 否则页面复用的长连接还会继续走旧节点。
+     */
+    private void closeConnectionsOfChangedRoutes(
+            Map<Long, ProxyRoutes.Route> before, Map<Long, ProxyRoutes.Route> after) {
+        Set<String> users = new HashSet<>();
+        for (Map.Entry<Long, ProxyRoutes.Route> e : after.entrySet()) {
+            ProxyRoutes.Route old = before != null ? before.get(e.getKey()) : null;
+            if (old != null && !old.target.equals(e.getValue().target)) {
+                users.add(ProxyRoutes.userFor(e.getKey()));
+            }
+        }
+        if (users.isEmpty()) return;
+        try {
+            JSONArray conns = new JSONObject(controllerRequest("GET", "/connections", null, 3000))
+                    .optJSONArray("connections");
+            int closed = 0;
+            for (int i = 0; conns != null && i < conns.length(); i++) {
+                JSONObject c = conns.optJSONObject(i);
+                JSONObject meta = c != null ? c.optJSONObject("metadata") : null;
+                if (meta == null || !users.contains(meta.optString("inboundUser"))) continue;
+                controllerRequest("DELETE", "/connections/" + URLEncoder.encode(c.optString("id"), "UTF-8"),
+                        null, 2000);
+                closed++;
+            }
+            if (closed > 0) appendLog("[launcher] closed " + closed + " connection(s) after route change");
+        } catch (Exception e) {
+            appendLog("[launcher] close connections failed: " + e.getMessage());
         }
     }
 
@@ -663,15 +828,19 @@ public final class MihomoCoreManager {
     }
 
     private int queryNodeDelay(String nodeName) {
-        return queryNodeDelay(controllerBase(), nodeName, DELAY_TIMEOUT_MS);
+        return queryNodeDelay(controllerBase(), secret, nodeName, DELAY_TIMEOUT_MS);
     }
 
-    private static String controllerBase() {
-        return "http://127.0.0.1:" + CONTROLLER_PORT;
+    private String controllerBase() {
+        return "http://" + LOOPBACK + ":" + controllerPort;
+    }
+
+    static int queryNodeDelay(String controllerBase, String nodeName, int timeoutMs) {
+        return queryNodeDelay(controllerBase, null, nodeName, timeoutMs);
     }
 
     /** 通过 mihomo controller 测一个节点的真实延迟；0 = 超时/失败。始终直连本机，不走任何代理。 */
-    static int queryNodeDelay(String controllerBase, String nodeName, int timeoutMs) {
+    static int queryNodeDelay(String controllerBase, String secret, String nodeName, int timeoutMs) {
         if (nodeName == null || nodeName.isEmpty()) return 0;
         HttpURLConnection conn = null;
         try {
@@ -682,6 +851,7 @@ public final class MihomoCoreManager {
             conn.setRequestMethod("GET");
             conn.setConnectTimeout(2000);
             conn.setReadTimeout(timeoutMs + 1500);
+            if (secret != null) conn.setRequestProperty("Authorization", "Bearer " + secret);
             int code = conn.getResponseCode();
             if (code != 200) return 0;
             String resp = new String(readAllBytes(conn.getInputStream()), StandardCharsets.UTF_8);
@@ -709,7 +879,7 @@ public final class MihomoCoreManager {
      * 要求核心已在运行且配置里有该节点；会发起网络请求，请勿在主线程调用。
      */
     public int checkNodeHealth(String nodeName) {
-        return queryNodeDelay(controllerBase(), nodeName, HEALTH_TIMEOUT_MS);
+        return queryNodeDelay(controllerBase(), secret, nodeName, HEALTH_TIMEOUT_MS);
     }
 
     /**

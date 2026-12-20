@@ -17,10 +17,8 @@ import android.webkit.CookieManager;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.net.Authenticator;
 import java.net.HttpURLConnection;
 import java.net.InetSocketAddress;
-import java.net.PasswordAuthentication;
 import java.net.Proxy;
 import java.net.URI;
 import java.net.URL;
@@ -576,7 +574,8 @@ public final class MediaDownloadHelper {
             int port = uri.getPort();
             if (host == null || host.isEmpty() || port <= 0) return null;
             Proxy.Type type;
-            if ("socks5".equals(scheme) || "socks4".equals(scheme) || "socks".equals(scheme)) {
+            if ("socks5".equals(scheme) || "socks5h".equals(scheme) || "socks4".equals(scheme)
+                    || "socks".equals(scheme)) {
                 type = Proxy.Type.SOCKS;
             } else if ("http".equals(scheme)) {
                 type = Proxy.Type.HTTP;
@@ -791,18 +790,26 @@ public final class MediaDownloadHelper {
             throw new DownloadCancelledException();
         }
         ProxySpec proxySpec = parseProxy(proxyUrl);
-        if (proxySpec != null && proxySpec.user != null) {
-            System.setProperty("jdk.http.auth.tunneling.disabledSchemes", "");
-            Authenticator.setDefault(new Authenticator() {
-                @Override
-                protected PasswordAuthentication getPasswordAuthentication() {
-                    if (getRequestorType() == RequestorType.PROXY) {
-                        return new PasswordAuthentication(proxySpec.user, proxySpec.pass.toCharArray());
-                    }
-                    return null;
-                }
-            });
+        ProxyAuthenticator.set(proxySpec != null ? proxySpec.user : null, proxySpec != null ? proxySpec.pass : null);
+        try {
+            return downloadHttpToMediaStore(ctx, urlStr, userAgent, referer, contentDisposition, mimeType,
+                    cookieManager, proxySpec, customTreeUri, listener);
+        } finally {
+            ProxyAuthenticator.clear();
         }
+    }
+
+    private static SavedMedia downloadHttpToMediaStore(
+            Context ctx,
+            String urlStr,
+            String userAgent,
+            String referer,
+            String contentDisposition,
+            String mimeType,
+            CookieManager cookieManager,
+            ProxySpec proxySpec,
+            String customTreeUri,
+            DownloadProgressListener listener) throws IOException {
 
         String currentUrl = urlStr;
         HttpURLConnection conn = null;
