@@ -19,7 +19,7 @@ download_abi() {
 }
 
 download_abi "arm64-v8a" "mihomo-android-arm64-v8-${VERSION}.gz"
-download_abi "x86_64" "mihomo-android-amd64-v1-${VERSION}.gz"
+download_abi "x86_64" "mihomo-android-amd64-${VERSION}.gz"
 
 ls -lh "$JNI_DIR/arm64-v8a/libmihomo.so" "$JNI_DIR/x86_64/libmihomo.so"
 echo "Done! You can now run ./gradlew assembleRelease"

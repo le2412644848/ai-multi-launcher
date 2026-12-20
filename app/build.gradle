@@ -2,6 +2,16 @@ plugins {
     id 'com.android.application'
 }
 
+// 正式签名：local.properties 里的 aml.signing.properties 或环境变量 AML_SIGNING_PROPERTIES 指向仓库外的签名配置
+// （storeFile / storePassword / keyAlias / keyPassword）。找不到时退回 debug 签名，方便他人自行构建。
+def localProps = new Properties()
+def localPropsFile = rootProject.file('local.properties')
+if (localPropsFile.exists()) localPropsFile.withInputStream { localProps.load(it) }
+def signingPropsPath = System.getenv('AML_SIGNING_PROPERTIES') ?: localProps.getProperty('aml.signing.properties')
+def signingProps = new Properties()
+if (signingPropsPath && file(signingPropsPath).exists()) file(signingPropsPath).withInputStream { signingProps.load(it) }
+def hasReleaseSigning = signingProps.getProperty('storeFile') != null
+
 android {
     namespace 'com.seekstars.muselauncher'
     compileSdk 34
@@ -36,12 +46,27 @@ android {
         buildConfig true
     }
 
+    signingConfigs {
+        if (hasReleaseSigning) {
+            release {
+                storeFile file(signingProps.getProperty('storeFile'))
+                storePassword signingProps.getProperty('storePassword')
+                keyAlias signingProps.getProperty('keyAlias')
+                keyPassword signingProps.getProperty('keyPassword')
+            }
+        }
+    }
+
     buildTypes {
+        debug {
+            applicationIdSuffix '.dev'
+            versionNameSuffix '-dev'
+        }
         release {
             minifyEnabled true
             shrinkResources true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
-            signingConfig signingConfigs.debug
+            signingConfig hasReleaseSigning ? signingConfigs.release : signingConfigs.debug
         }
     }
 

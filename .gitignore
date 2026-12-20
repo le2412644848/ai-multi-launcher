@@ -24,3 +24,8 @@ app/src/main/jniLibs/
 
 # Local test screenshots
 screenshots/
+
+# Signing material must never be committed
+*.jks
+*.keystore
+keystore.properties

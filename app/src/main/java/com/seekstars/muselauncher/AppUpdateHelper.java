@@ -28,9 +28,9 @@ import java.util.Locale;
 public final class AppUpdateHelper {
 
     public static final String RELEASES_API_URL =
-            "https://api.github.com/repos/jianghe-wanli/ai-multi-launcher/releases/latest";
+            "https://api.github.com/repos/le2412644848/ai-multi-launcher/releases/latest";
     public static final String RELEASES_WEB_URL =
-            "https://github.com/jianghe-wanli/ai-multi-launcher/releases/latest";
+            "https://github.com/le2412644848/ai-multi-launcher/releases/latest";
     /** 自动静默检查更新的最小间隔（24 小时） */
     public static final long AUTO_CHECK_INTERVAL_MS = 24L * 60L * 60L * 1000L;
 
