@@ -554,6 +554,9 @@ public final class ProxyNodeParser {
             if (lower.startsWith("trojan://")) return parseTrojan(s);
             if (lower.startsWith("ss://")) return parseShadowsocks(s);
             if (lower.startsWith("hysteria2://") || lower.startsWith("hy2://")) return parseHysteria2(s);
+            if (lower.startsWith("hysteria://")) return parseHysteria(s);
+            if (lower.startsWith("ssr://")) return parseShadowsocksR(s);
+            if (lower.startsWith("wireguard://") || lower.startsWith("wg://")) return parseWireGuard(s);
             if (lower.startsWith("tuic://")) return parseTuic(s);
             if (lower.startsWith("anytls://")) return parseAnyTls(s);
             if (lower.startsWith("socks5://") || lower.startsWith("socks5h://")
@@ -682,7 +685,7 @@ public final class ProxyNodeParser {
 
     /**
      * 传输层：ws / httpupgrade / grpc / h2 / tcp+http 伪装。
-     * 返回 false 表示遇到 mihomo 无法表达的传输（如 xhttp/kcp/quic），调用方应丢弃该节点。
+     * 返回 false 表示遇到 mihomo 无法表达的传输（如 kcp/quic），调用方应丢弃该节点（VLESS 的 xhttp 在 parseVless 里单独处理）。
      */
     private static boolean applyTransport(Map<String, Object> m, String net, String headerType,
                                           String host, String path, String serviceName,
@@ -879,8 +882,18 @@ public final class ProxyNodeParser {
             applyTlsExtras(m, q, reality);
         }
 
-        if (!applyTransport(m, q.getOrDefault("type", "tcp"), q.get("headertype"), host,
-                q.getOrDefault("path", ""), q.getOrDefault("servicename", ""), true)) return null;
+        String net = q.getOrDefault("type", "tcp").toLowerCase(Locale.ROOT);
+        if ("xhttp".equals(net) || "splithttp".equals(net)) {
+            m.put("network", "xhttp");
+            Map<String, Object> xo = new LinkedHashMap<>();
+            putIfNotEmpty(xo, "path", q.getOrDefault("path", ""));
+            putIfNotEmpty(xo, "host", host);
+            putIfNotEmpty(xo, "mode", q.getOrDefault("mode", ""));
+            if (!xo.isEmpty()) m.put("xhttp-opts", xo);
+        } else if (!applyTransport(m, net, q.get("headertype"), host,
+                q.getOrDefault("path", ""), q.getOrDefault("servicename", ""), true)) {
+            return null;
+        }
         return new ProxyNode(name, "vless", server, port, toYamlItem(m));
     }
 
@@ -1051,6 +1064,147 @@ public final class ProxyNodeParser {
         List<String> alpn = splitCsv(q.get("alpn"));
         if (!alpn.isEmpty()) m.put("alpn", alpn);
         return new ProxyNode(name, "hysteria2", server, port, toYamlItem(m));
+    }
+
+    /** Hysteria v1：hysteria://host:port?protocol=udp&auth=..&peer=..&upmbps=..&downmbps=..&obfs=xplus&obfsParam=..#name */
+    private static ProxyNode parseHysteria(String uri) {
+        NodeUri u = NodeUri.parse(uri);
+        if (u == null || !u.hasEndpoint()) return null;
+        Map<String, String> q = parseQuery(u.rawQuery);
+        String name = decodeFragment(u.rawFragment, "hysteria-" + u.host + ":" + u.port);
+
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("name", name);
+        m.put("type", "hysteria");
+        m.put("server", u.host);
+        m.put("port", u.port);
+        String ports = q.getOrDefault("mport", "");
+        if (ports.isEmpty() && (u.portSpec.contains(",") || u.portSpec.contains("-"))) ports = u.portSpec;
+        putIfNotEmpty(m, "ports", ports);
+        putIfNotEmpty(m, "auth-str", firstNonEmpty(q.get("auth"), q.get("auth_str"),
+                u.userInfo != null ? urlDecode(u.userInfo) : null));
+        // v1 必须声明带宽（Brutal 拥塞控制）；链接里没写时给一个保守值
+        m.put("up", mbps(firstNonEmpty(q.get("upmbps"), q.get("up")), "10"));
+        m.put("down", mbps(firstNonEmpty(q.get("downmbps"), q.get("down")), "50"));
+        putIfNotEmpty(m, "protocol", q.getOrDefault("protocol", ""));
+        putIfNotEmpty(m, "sni", firstNonEmpty(q.get("peer"), q.get("sni")));
+        if (allowInsecure(q)) m.put("skip-cert-verify", true);
+        List<String> alpn = splitCsv(q.get("alpn"));
+        if (!alpn.isEmpty()) m.put("alpn", alpn);
+        // 链接里 obfs=xplus 是混淆类型，obfsParam 才是 mihomo 的 obfs（混淆密码）
+        String obfsPassword = firstNonEmpty(q.get("obfsparam"), q.get("obfs-password"));
+        String obfs = q.getOrDefault("obfs", "");
+        if (!obfsPassword.isEmpty()) {
+            m.put("obfs", obfsPassword);
+        } else if (!obfs.isEmpty() && !"xplus".equalsIgnoreCase(obfs) && !"none".equalsIgnoreCase(obfs)) {
+            m.put("obfs", obfs);
+        }
+        if (isTrue(q.get("fastopen"))) m.put("fast-open", true);
+        return new ProxyNode(name, "hysteria", u.host, u.port, toYamlItem(m));
+    }
+
+    private static String mbps(String v, String fallback) {
+        String s = v == null || v.trim().isEmpty() ? fallback : v.trim();
+        return s.matches("\\d+(\\.\\d+)?") ? s + " Mbps" : s;
+    }
+
+    /** SSR：ssr://base64(server:port:protocol:method:obfs:base64(password)/?obfsparam=..&protoparam=..&remarks=..) */
+    private static ProxyNode parseShadowsocksR(String uri) {
+        String decoded = decodeBase64Text(uri.substring(uri.indexOf("://") + 3).trim(), 1);
+        if (decoded == null) return null;
+        String main = decoded;
+        String query = "";
+        int qi = decoded.indexOf("/?");
+        if (qi < 0) qi = decoded.indexOf('?');
+        if (qi >= 0) {
+            main = decoded.substring(0, qi);
+            query = decoded.substring(decoded.charAt(qi) == '/' ? qi + 2 : qi + 1);
+        }
+        // 服务器可能是 IPv6（含冒号），所以从右往左取后 5 段
+        String[] tail = new String[5];
+        String rest = main;
+        for (int k = 4; k >= 0; k--) {
+            int c = rest.lastIndexOf(':');
+            if (c < 0) return null;
+            tail[k] = rest.substring(c + 1);
+            rest = rest.substring(0, c);
+        }
+        String server = rest.startsWith("[") && rest.endsWith("]") ? rest.substring(1, rest.length() - 1) : rest;
+        int port = parseIntSafe(tail[0], 0);
+        String password = decodeBase64Text(tail[4], 1);
+        if (server.isEmpty() || port <= 0 || port > 65535 || password == null) return null;
+        Map<String, String> q = new LinkedHashMap<>();
+        for (String pair : query.split("&")) {
+            int eq = pair.indexOf('=');
+            if (eq > 0) q.put(pair.substring(0, eq).toLowerCase(Locale.ROOT), pair.substring(eq + 1));
+        }
+        String name = base64Param(q.get("remarks"));
+        if (name.isEmpty()) name = "ssr-" + server + ":" + port;
+
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("name", name);
+        m.put("type", "ssr");
+        m.put("server", server);
+        m.put("port", port);
+        m.put("cipher", tail[2]);
+        m.put("password", password);
+        m.put("obfs", tail[3]);
+        m.put("protocol", tail[1]);
+        putIfNotEmpty(m, "obfs-param", base64Param(q.get("obfsparam")));
+        putIfNotEmpty(m, "protocol-param", base64Param(q.get("protoparam")));
+        m.put("udp", true);
+        return new ProxyNode(name, "ssr", server, port, toYamlItem(m));
+    }
+
+    private static String base64Param(String v) {
+        if (v == null || v.isEmpty()) return "";
+        String d = decodeBase64Text(v, 1);
+        return d != null ? d.trim() : "";
+    }
+
+    /** WireGuard：wireguard://私钥@host:port?publickey=..&address=10.0.0.2/32,fd00::2/128&reserved=1,2,3&mtu=1420#name（wg:// 同） */
+    private static ProxyNode parseWireGuard(String uri) {
+        NodeUri u = NodeUri.parse(uri);
+        if (u == null || !u.hasEndpoint() || u.userInfo == null || u.userInfo.isEmpty()) return null;
+        Map<String, String> q = parseQuery(u.rawQuery);
+        String publicKey = firstNonEmpty(q.get("publickey"), q.get("public-key"), q.get("peer_public_key"), q.get("pbk"));
+        if (publicKey.isEmpty()) return null;
+        String name = decodeFragment(u.rawFragment, "wg-" + u.host + ":" + u.port);
+
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("name", name);
+        m.put("type", "wireguard");
+        m.put("server", u.host);
+        m.put("port", u.port);
+        String ip = "";
+        String ipv6 = "";
+        for (String addr : splitCsv(firstNonEmpty(q.get("address"), q.get("ip"), q.get("local_address")))) {
+            int slash = addr.indexOf('/');
+            String a = (slash >= 0 ? addr.substring(0, slash) : addr).replace("[", "").replace("]", "");
+            if (a.contains(":")) {
+                if (ipv6.isEmpty()) ipv6 = a;
+            } else if (ip.isEmpty()) {
+                ip = a;
+            }
+        }
+        if (ip.isEmpty() && ipv6.isEmpty()) return null;
+        putIfNotEmpty(m, "ip", ip);
+        putIfNotEmpty(m, "ipv6", ipv6);
+        m.put("private-key", urlDecode(u.userInfo));
+        m.put("public-key", publicKey);
+        putIfNotEmpty(m, "pre-shared-key", firstNonEmpty(q.get("presharedkey"), q.get("pre-shared-key"), q.get("psk")));
+        List<String> reserved = splitCsv(q.get("reserved"));
+        if (reserved.size() == 3 && reserved.stream().allMatch(r -> r.matches("\\d{1,3}"))) {
+            List<Integer> bytes = new ArrayList<>();
+            for (String r : reserved) bytes.add(Integer.parseInt(r));
+            m.put("reserved", bytes);
+        } else if (reserved.size() == 1) {
+            m.put("reserved", reserved.get(0));
+        }
+        int mtu = parseIntSafe(q.getOrDefault("mtu", ""), 0);
+        if (mtu > 0) m.put("mtu", mtu);
+        m.put("udp", true);
+        return new ProxyNode(name, "wireguard", u.host, u.port, toYamlItem(m));
     }
 
     private static ProxyNode parseTuic(String uri) {

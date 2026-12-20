@@ -4,7 +4,7 @@
   <img src="https://img.shields.io/badge/Version-v1.5.1--multi4-blue" alt="Version">
   <img src="https://img.shields.io/badge/Android-10%2B-green" alt="Android 10+">
   <img src="https://img.shields.io/badge/System%20WebView-115%2B-orange" alt="System WebView 115+">
-  <img src="https://img.shields.io/badge/Proxy%20Core-Mihomo%20v1.19.34-purple" alt="Mihomo Core">
+  <img src="https://img.shields.io/badge/Proxy%20Core-Mihomo%20v1.19.35-purple" alt="Mihomo Core">
   <img src="https://img.shields.io/badge/License-MIT-lightgrey" alt="MIT License">
 </p>
 

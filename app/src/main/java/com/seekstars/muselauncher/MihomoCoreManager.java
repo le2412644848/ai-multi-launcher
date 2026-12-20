@@ -970,7 +970,7 @@ public final class MihomoCoreManager {
                 conn.setInstanceFollowRedirects(false);
                 conn.setConnectTimeout(10000);
                 conn.setReadTimeout(15000);
-                conn.setRequestProperty("User-Agent", "clash.meta/1.19.34");
+                conn.setRequestProperty("User-Agent", "clash.meta/1.19.35");
                 conn.setRequestProperty("Accept", "*/*");
                 conn.setRequestProperty("Accept-Encoding", "gzip");
                 int code = conn.getResponseCode();
