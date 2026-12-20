@@ -18,3 +18,16 @@
 - 项目路径和 SDK 路径都不能含中文：AGP 会拒绝，单元测试会 `ClassNotFoundException`，aapt2 找不到 `android.jar`。
 - 本机环境：JDK `D:\DSH\workspace\android_tools\jdk`，SDK `D:\DSH\workspace\android-sdk`（指向 LegadoBuilder SDK 的目录联接），
   签名配置 `D:\DSH\keys\ai-multi-launcher-signing.properties`。
+
+## 设备测试
+
+- `./gradlew connectedDebugAndroidTest`（需要已启动的模拟器/真机，WebView ≥ 115）。
+- `ProxyRoutingE2ETest` 需要宿主机 `127.0.0.1:27990` 上有一个上游代理（模拟器里是 `10.0.2.2:27990`），没有时自动跳过；
+  跑完核对上游日志：只有「viaUpstream」账号的站点经过上游。
+- 本机模拟器：AVD `auramail_test`（API 34），自带 WebView 113 太旧，需安装 Chromium 的 SystemWebView 并
+  `adb shell cmd webviewupdate set-webview-implementation com.android.webview`；用 `-read-only` 启动不会改动 AVD。
+
+## CI
+
+- `.github/workflows/android.yml`：push/PR 跑单元测试（下载 Linux 版 Mihomo 设为 `MIHOMO_TEST_BIN`）并构建调试包；
+  `v*` 标签用仓库 Secrets（`AML_KEYSTORE_BASE64` 等）签名并发布 Release，缺少 Secrets 时拒绝发布。
