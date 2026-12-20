@@ -178,4 +178,16 @@
         <item name="android:background">@drawable/bg_editbtn</item>
         <item name="android:textColor">@color/btn_gray_text</item>
     </style>
+    <!-- 全屏页面式对话框（全局设置等）：铺满窗口、使用主题背景，从右侧滑入 -->
+    <style name="Theme.MuseLauncher.FullScreenDialog" parent="Theme.MuseLauncher">
+        <item name="android:windowIsFloating">false</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:windowBackground">@color/bg</item>
+        <item name="android:windowAnimationStyle">@style/MuseLauncher.PageAnimation</item>
+    </style>
+
+    <style name="MuseLauncher.PageAnimation" parent="">
+        <item name="android:windowEnterAnimation">@anim/page_enter</item>
+        <item name="android:windowExitAnimation">@anim/page_exit</item>
+    </style>
 </resources>

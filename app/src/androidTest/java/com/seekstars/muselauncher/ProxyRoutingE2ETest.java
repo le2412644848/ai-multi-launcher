@@ -130,6 +130,11 @@ public class ProxyRoutingE2ETest {
             Thread.sleep(500);
         }
         Log.i(TAG, "account " + id + " timeout: " + state.get());
+        MihomoCoreManager core = MihomoCoreManager.get();
+        ProxyRoutes.Route r = core.routeFor(id);
+        Log.i(TAG, "diag: alive=" + core.isAlive() + " gatewayRequired=" + core.isGatewayRequired()
+                + " gateway=" + core.gatewayProxyUrl() + " route=" + (r != null ? r.target + "/" + r.problem : null)
+                + " lastError=" + core.getLastError() + "\ncore log:\n" + core.getLastCoreLog());
         return false;
     }
 

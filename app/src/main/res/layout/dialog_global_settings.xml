@@ -1,51 +1,47 @@
 <?xml version="1.0" encoding="utf-8"?>
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
     android:id="@+id/globalSettingsRoot"
     android:layout_width="match_parent"
-    android:layout_height="wrap_content"
-    android:background="@drawable/bg_update_dialog"
-    android:orientation="vertical"
-    android:paddingLeft="18dp"
-    android:paddingRight="18dp"
-    android:paddingTop="18dp"
-    android:paddingBottom="18dp">
+    android:layout_height="match_parent"
+    android:background="?android:attr/colorBackground"
+    android:fitsSystemWindows="true"
+    android:orientation="vertical">
 
-    <LinearLayout
+    <com.google.android.material.appbar.MaterialToolbar
+        android:id="@+id/gsToolbar"
         android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:gravity="center_vertical"
-        android:orientation="horizontal">
+        android:layout_height="?attr/actionBarSize"
+        app:navigationIcon="@drawable/ic_chevron_left"
+        app:navigationIconTint="?attr/colorOnSurface"
+        app:title="@string/gs_title">
 
         <TextView
             android:id="@+id/gsDialogTitle"
             android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:text="@string/gs_title"
-            android:textColor="@color/text_primary"
-            android:textSize="18sp"
-            android:textStyle="bold" />
+            android:layout_height="0dp"
+            android:visibility="gone" />
 
-        <TextView
+        <com.google.android.material.button.MaterialButton
             android:id="@+id/gsBtnClose"
+            style="@style/Widget.Material3.Button.TextButton"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:background="@drawable/bg_editbtn"
-            android:gravity="center"
-            android:minHeight="34dp"
-            android:paddingLeft="13dp"
-            android:paddingRight="13dp"
-            android:text="@string/gs_done"
-            android:textColor="@color/btn_gray_text"
-            android:textSize="12sp"
-            android:textStyle="bold" />
-    </LinearLayout>
+            android:layout_gravity="end"
+            android:layout_marginEnd="8dp"
+            android:text="@string/gs_done" />
+    </com.google.android.material.appbar.MaterialToolbar>
 
     <ScrollView
         android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="14dp"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:clipToPadding="false"
         android:overScrollMode="never"
+        android:paddingStart="16dp"
+        android:paddingTop="4dp"
+        android:paddingEnd="16dp"
+        android:paddingBottom="24dp"
         android:scrollbars="none">
 
         <LinearLayout
@@ -335,19 +331,10 @@
                         android:textSize="11.5sp" />
                 </LinearLayout>
 
-                <TextView
+                <com.google.android.material.materialswitch.MaterialSwitch
                     android:id="@+id/gsBtnTaskBoard"
                     android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:background="@drawable/bg_editbtn"
-                    android:gravity="center"
-                    android:minHeight="34dp"
-                    android:paddingLeft="13dp"
-                    android:paddingRight="13dp"
-                    android:text="@string/gs_state_off"
-                    android:textColor="@color/btn_gray_text"
-                    android:textSize="11.5sp"
-                    android:textStyle="bold" />
+                    android:layout_height="wrap_content" />
             </LinearLayout>
 
             <!-- WebRTC 防泄露（走代理的账号禁用 WebRTC） -->
@@ -390,19 +377,10 @@
                         android:textSize="11.5sp" />
                 </LinearLayout>
 
-                <TextView
+                <com.google.android.material.materialswitch.MaterialSwitch
                     android:id="@+id/gsBtnWebRtc"
                     android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:background="@drawable/bg_editbtn"
-                    android:gravity="center"
-                    android:minHeight="34dp"
-                    android:paddingLeft="13dp"
-                    android:paddingRight="13dp"
-                    android:text="@string/gs_state_on"
-                    android:textColor="@color/btn_gray_text"
-                    android:textSize="11.5sp"
-                    android:textStyle="bold" />
+                    android:layout_height="wrap_content" />
             </LinearLayout>
 
             <!-- 后台保持运行（有账号走代理时的前台服务） -->
@@ -445,19 +423,10 @@
                         android:textSize="11.5sp" />
                 </LinearLayout>
 
-                <TextView
+                <com.google.android.material.materialswitch.MaterialSwitch
                     android:id="@+id/gsBtnKeepAlive"
                     android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:background="@drawable/bg_editbtn"
-                    android:gravity="center"
-                    android:minHeight="34dp"
-                    android:paddingLeft="13dp"
-                    android:paddingRight="13dp"
-                    android:text="@string/gs_state_on"
-                    android:textColor="@color/btn_gray_text"
-                    android:textSize="11.5sp"
-                    android:textStyle="bold" />
+                    android:layout_height="wrap_content" />
             </LinearLayout>
 
             <!-- 默认下载目录 -->

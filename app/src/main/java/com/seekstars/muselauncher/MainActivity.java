@@ -889,6 +889,25 @@ public class MainActivity extends AppCompatActivity {
         return cachedThemedContext;
     }
 
+    /** 全屏页面式对话框：铺满窗口，系统栏用页面底色并按日夜切换图标明暗。 */
+    private void styleFullScreenWindow(Window w) {
+        if (w == null) return;
+        w.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
+        w.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
+        int bg = ContextCompat.getColor(themedContext(), R.color.bg);
+        w.setStatusBarColor(bg);
+        w.setNavigationBarColor(bg);
+        androidx.core.view.WindowInsetsControllerCompat c =
+                new androidx.core.view.WindowInsetsControllerCompat(w, w.getDecorView());
+        c.setAppearanceLightStatusBars(!darkTheme);
+        c.setAppearanceLightNavigationBars(!darkTheme);
+    }
+
+    /** 带应用主题的日夜上下文：inflate Material 组件（工具栏、开关等）时必须用它。 */
+    private Context materialContext() {
+        return new android.view.ContextThemeWrapper(themedContext(), R.style.Theme_MuseLauncher);
+    }
+
     @Override
     public void onConfigurationChanged(@NonNull Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
@@ -914,6 +933,10 @@ public class MainActivity extends AppCompatActivity {
         Context cardCtx = themedContext();
         if (sub != null) sub.setText(on ? subOn : subOff);
         if (btn == null) return;
+        if (btn instanceof android.widget.CompoundButton) {
+            ((android.widget.CompoundButton) btn).setChecked(on);
+            return;
+        }
         btn.setText(on ? R.string.gs_state_on : R.string.gs_state_off);
         btn.setBackground(ContextCompat.getDrawable(cardCtx, on ? R.drawable.bg_blue_btn : R.drawable.bg_editbtn));
         btn.setTextColor(on ? 0xFFFFFFFF : ContextCompat.getColor(cardCtx, R.color.btn_gray_text));
@@ -925,15 +948,12 @@ public class MainActivity extends AppCompatActivity {
             try { globalSettingsDialog.dismiss(); } catch (Exception ignored) {}
         }
         Context tc = themedContext();
-        View content = LayoutInflater.from(tc).inflate(R.layout.dialog_global_settings, null);
-        Dialog dialog = new Dialog(this);
-        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        View content = LayoutInflater.from(materialContext()).inflate(R.layout.dialog_global_settings, null);
+        Dialog dialog = new Dialog(this, R.style.Theme_MuseLauncher_FullScreenDialog);
         dialog.setContentView(content);
-        if (dialog.getWindow() != null) {
-            dialog.getWindow().setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
-            int width = Math.min((int) (getResources().getDisplayMetrics().widthPixels * 0.90f), dp(420));
-            dialog.getWindow().setLayout(width, ViewGroup.LayoutParams.WRAP_CONTENT);
-        }
+        styleFullScreenWindow(dialog.getWindow());
+        com.google.android.material.appbar.MaterialToolbar gsToolbar = content.findViewById(R.id.gsToolbar);
+        if (gsToolbar != null) gsToolbar.setNavigationOnClickListener(v -> dialog.dismiss());
 
         TextView gsThemeSub = content.findViewById(R.id.gsThemeSub);
         TextView gsBtnTheme = content.findViewById(R.id.gsBtnTheme);
@@ -1046,28 +1066,8 @@ public class MainActivity extends AppCompatActivity {
         // 主任务面板（跨账号简报，默认关闭）
         TextView gsTaskBoardSub = content.findViewById(R.id.gsTaskBoardSub);
         TextView gsBtnTaskBoard = content.findViewById(R.id.gsBtnTaskBoard);
-        Runnable refreshTaskBoardCard = () -> {
-            Context cardCtx = themedContext();
-            if (taskBoardEnabled) {
-                if (gsTaskBoardSub != null) {
-                    gsTaskBoardSub.setText(R.string.gs_task_board_sub_on);
-                }
-                if (gsBtnTaskBoard != null) {
-                    gsBtnTaskBoard.setText(R.string.gs_state_on);
-                    gsBtnTaskBoard.setBackground(ContextCompat.getDrawable(cardCtx, R.drawable.bg_blue_btn));
-                    gsBtnTaskBoard.setTextColor(0xFFFFFFFF);
-                }
-            } else {
-                if (gsTaskBoardSub != null) {
-                    gsTaskBoardSub.setText(R.string.gs_task_board_sub_off);
-                }
-                if (gsBtnTaskBoard != null) {
-                    gsBtnTaskBoard.setText(R.string.gs_state_off);
-                    gsBtnTaskBoard.setBackground(ContextCompat.getDrawable(cardCtx, R.drawable.bg_editbtn));
-                    gsBtnTaskBoard.setTextColor(ContextCompat.getColor(cardCtx, R.color.btn_gray_text));
-                }
-            }
-        };
+        Runnable refreshTaskBoardCard = () -> styleToggleCard(gsBtnTaskBoard, gsTaskBoardSub, taskBoardEnabled,
+                R.string.gs_task_board_sub_on, R.string.gs_task_board_sub_off);
         refreshTaskBoardCard.run();
         if (gsBtnTaskBoard != null) {
             gsBtnTaskBoard.setOnClickListener(v -> {
