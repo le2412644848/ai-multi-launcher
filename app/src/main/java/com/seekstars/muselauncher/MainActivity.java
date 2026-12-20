@@ -82,7 +82,6 @@ import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
 import androidx.drawerlayout.widget.DrawerLayout;
 import androidx.webkit.Profile;
-import androidx.webkit.ScriptHandler;
 import androidx.webkit.ProfileStore;
 import androidx.webkit.WebSettingsCompat;
 import androidx.webkit.WebViewCompat;
@@ -109,15 +108,6 @@ public class MainActivity extends AppCompatActivity {
     private static final int REQ_FILE = 10001;
     private static final int REQ_CONFIG = 10002;
     private static final int REQ_WEB_PERMISSION = 10003;
-    private static final int REQ_NOTIFICATIONS = 10004;
-    /**
-     * 走代理账号的 WebRTC 防泄露：WebRTC 走 UDP 直连、不经过 HTTP 代理，
-     * 网页可借 STUN 拿到真实出口 IP，因此在文档开始前禁用 RTCPeerConnection（语音通话等功能会不可用）。
-     */
-    private static final String RTC_GUARD_JS = "(function(){if(window.__amlRtcGuard)return;window.__amlRtcGuard=true;"
-            + "var blocked=function(){throw new DOMException('WebRTC is disabled for proxied accounts to protect the real IP','NotAllowedError');};"
-            + "['RTCPeerConnection','webkitRTCPeerConnection','mozRTCPeerConnection'].forEach(function(k){"
-            + "try{if(window[k])Object.defineProperty(window,k,{value:blocked,writable:false,configurable:false});}catch(e){}});})();";
     private static final long MIN_SPLASH_MS = 500;
     private static final long SPLASH_TIMEOUT_MS = 8000;
     private static final long POPUP_BRIDGE_TIMEOUT_MS = 15000;
@@ -240,14 +230,8 @@ public class MainActivity extends AppCompatActivity {
     /** 闲置 30 秒自动回收下载工作线程，不下载时零后台线程常驻 */
     private final ExecutorService downloadExecutor = new ThreadPoolExecutor(
             0, 1, 30L, TimeUnit.SECONDS, new LinkedBlockingQueue<>());
-    /** 代理核心同步/测速/故障转移专用：不能排在大文件下载后面 */
-    private final ExecutorService proxyExecutor = new ThreadPoolExecutor(
-            0, 1, 30L, TimeUnit.SECONDS, new LinkedBlockingQueue<>());
-    /** 首次代理路由同步完成前，新建 WebView 的首个页面先不加载，避免冷启动时在代理生效前直连 */
-    private boolean proxyReady;
-    private final Map<WebView, ScriptHandler> rtcGuards = new java.util.WeakHashMap<>();
-    private final List<Runnable> pendingProxyLoads = new ArrayList<>();
-    private int proxySyncGeneration;
+    /** 账号路由与 WebView 代理的协调（同步核心、首屏放行、代理认证、WebRTC 防护、后台保活） */
+    private ProxyRoutingController proxyRouting;
     private final Map<String, WebDownloadSession> activeWebDownloads = new ConcurrentHashMap<>();
     private String bannerDownloadToken;
     private boolean bannerShowsApkReady;
@@ -402,6 +386,22 @@ public class MainActivity extends AppCompatActivity {
         proxyNodesTitle = findViewById(R.id.proxyNodesTitle);
         proxyNodesBadge = findViewById(R.id.proxyNodesBadge);
         nodePool = NodePoolStore.get(this);
+        proxyRouting = new ProxyRoutingController(this, new ProxyRoutingController.Host() {
+            @Override
+            public AccountsStore store() {
+                return store;
+            }
+
+            @Override
+            public NodePoolStore pool() {
+                return nodePool;
+            }
+
+            @Override
+            public Map<Long, WebView> liveWebViews() {
+                return webViews.snapshot();
+            }
+        });
         btnBackup = findViewById(R.id.btnBackup);
         backupIcon = findViewById(R.id.backupIcon);
         backupTitle = findViewById(R.id.backupTitle);
@@ -640,7 +640,7 @@ public class MainActivity extends AppCompatActivity {
                         final String oldName = bound.name;
                         final long targetId = curAcc.id;
                         final boolean isManual = Account.NODE_MODE_MANUAL.equals(curAcc.nodeMode);
-                        proxyExecutor.execute(() -> {
+                        proxyRouting.executor().execute(() -> {
                             Set<String> usedByOthers = new HashSet<>();
                             List<Account> all = store.all();
                             for (Account other : all) {
@@ -1091,16 +1091,14 @@ public class MainActivity extends AppCompatActivity {
         if (gsBtnWebRtc != null) {
             gsBtnWebRtc.setOnClickListener(v -> {
                 store.setWebRtcGuardEnabled(!store.isWebRtcGuardEnabled());
-                for (Map.Entry<Long, WebView> e : webViews.snapshot().entrySet()) {
-                    applyRtcGuard(e.getKey(), e.getValue());
-                }
+                proxyRouting.refreshRtcGuards();
                 refreshProxyCards.run();
             });
         }
         if (gsBtnKeepAlive != null) {
             gsBtnKeepAlive.setOnClickListener(v -> {
                 store.setKeepAliveEnabled(!store.isKeepAliveEnabled());
-                updateKeepAlive();
+                proxyRouting.updateKeepAlive();
                 refreshProxyCards.run();
             });
         }
@@ -1718,7 +1716,7 @@ public class MainActivity extends AppCompatActivity {
             @Override
             public void onReceivedHttpAuthRequest(WebView view, HttpAuthHandler handler,
                                                   String host, String realm) {
-                if (!answerGatewayAuth(a.id, handler, host)) {
+                if (!proxyRouting.answerAuth(a.id, handler, host)) {
                     super.onReceivedHttpAuthRequest(view, handler, host, realm);
                 }
             }
@@ -1731,7 +1729,7 @@ public class MainActivity extends AppCompatActivity {
                 Log.i("MusePerf", "load error id=" + a.id
                         + " desc=" + error.getDescription());
                 if (a.id == store.getCurrentId()) {
-                    showErrorOverlay(describeLoadError(a.id, error));
+                    showErrorOverlay(proxyRouting.describeLoadError(a.id, error));
                     updateBackToMuseButton();
                 }
             }
@@ -1873,8 +1871,8 @@ public class MainActivity extends AppCompatActivity {
 
         loadStartAt.put((int) a.id, SystemClock.uptimeMillis());
         Log.i("MusePerf", "load start id=" + a.id + " url=" + a.effectiveUrl());
-        applyRtcGuard(a.id, wv);
-        loadWhenProxyReady(a.id, wv, a.effectiveUrl());
+        proxyRouting.applyRtcGuard(a.id, wv);
+        proxyRouting.loadWhenReady(a.id, wv, a.effectiveUrl());
         webContainer.addView(wv);
         webViews.put(a.id, wv);
         return wv;
@@ -1944,7 +1942,7 @@ public class MainActivity extends AppCompatActivity {
             @Override
             public void onReceivedHttpAuthRequest(WebView view, HttpAuthHandler handler,
                                                   String host, String realm) {
-                if (!answerGatewayAuth(accountId, handler, host)) {
+                if (!proxyRouting.answerAuth(accountId, handler, host)) {
                     super.onReceivedHttpAuthRequest(view, handler, host, realm);
                 }
             }
@@ -2183,7 +2181,7 @@ public class MainActivity extends AppCompatActivity {
         }
         if (requestCode == REQ_CONFIG && resultCode == RESULT_OK && store != null) {
             store.reload();
-            syncProxyRouting();
+            proxyRouting.sync();
             // 头像图片可能已更新，失效该账号的内存缓存再重渲染
             long changedId = data != null ? data.getLongExtra("account_id", -1) : -1;
             if (changedId >= 0) AvatarStore.evict(changedId);
@@ -2224,7 +2222,7 @@ public class MainActivity extends AppCompatActivity {
         checkStoreNotice();
         renderAccounts();
         refreshLogged(false);
-        syncProxyRouting();
+        proxyRouting.sync();
     }
 
     @Override
@@ -2431,7 +2429,7 @@ public class MainActivity extends AppCompatActivity {
         MihomoCoreManager.get().stop();
         ProxyKeepAliveService.sync(this, false, 0);
         downloadExecutor.shutdownNow();
-        proxyExecutor.shutdownNow();
+        if (proxyRouting != null) proxyRouting.shutdown();
         super.onDestroy();
     }
 
@@ -4295,7 +4293,7 @@ public class MainActivity extends AppCompatActivity {
         if (a == null) return false;
         Account previous = store.findById(store.getCurrentId());
         // 路由是全局的（按账号认证分流），切换账号不改代理；只有新账号还不在路由表里时才需要同步
-        if (MihomoCoreManager.get().routeFor(a.id) == null) syncProxyRouting();
+        if (MihomoCoreManager.get().routeFor(a.id) == null) proxyRouting.sync();
         WebView target = getOrCreateWebView(a);
         if (target == null) return false;
         // 目标准备成功后才发布选中账号，避免失败时画面/代理/账号互相错位。
@@ -5583,7 +5581,7 @@ public class MainActivity extends AppCompatActivity {
             toast(getString(R.string.toast_config_save_failed));
             return false;
         }
-        syncProxyRouting();
+        proxyRouting.sync();
         renderAccounts();
         haptic(source);
         toast(Account.NODE_MODE_MANUAL.equals(mode)
@@ -5852,120 +5850,6 @@ public class MainActivity extends AppCompatActivity {
         } else {
             proxyNodesBadge.setVisibility(View.GONE);
         }
-    }
-
-    /**
-     * 账号/节点配置变化后调用：后台同步核心配置，再在主线程更新 WebView 全局代理。
-     * 需要代理时先立即指向网关（核心还没就绪时页面打不开，但不会漏到直连），就绪后放行待加载的页面。
-     */
-    private void syncProxyRouting() {
-        if (store == null) return;
-        final List<Account> all = new ArrayList<>(store.all());
-        final List<ProxyNode> nodes = nodePool != null ? nodePool.list() : new ArrayList<>();
-        final MihomoCoreManager core = MihomoCoreManager.get();
-        final int gen = ++proxySyncGeneration;
-        boolean needGateway = ProxyRoutes.needsGateway(ProxyRoutes.plan(all,
-                acc -> nodePool != null ? nodePool.resolveNodeForAccount(acc, all) : null));
-        if (needGateway) ProxyHelper.applyGateway(core.gatewayProxyUrl(), null);
-        proxyExecutor.execute(() -> {
-            core.syncRouting(getApplicationContext(), nodes, all, nodePool);
-            mainHandler.post(() -> {
-                if (gen != proxySyncGeneration || isFinishing() || isDestroyed()) return;
-                Runnable ready = () -> mainHandler.post(this::onProxyRoutingReady);
-                if (core.isGatewayRequired()) {
-                    ProxyHelper.applyGateway(core.gatewayProxyUrl(), ready);
-                } else {
-                    ProxyHelper.clear(ready);
-                }
-            });
-        });
-    }
-
-    private void onProxyRoutingReady() {
-        proxyReady = true;
-        // 先装好 WebRTC 防护，再放行首次加载
-        for (Map.Entry<Long, WebView> e : webViews.snapshot().entrySet()) applyRtcGuard(e.getKey(), e.getValue());
-        updateKeepAlive();
-        if (pendingProxyLoads.isEmpty()) return;
-        List<Runnable> run = new ArrayList<>(pendingProxyLoads);
-        pendingProxyLoads.clear();
-        for (Runnable r : run) r.run();
-    }
-
-    /** 按设置与账号路由给 WebView 装上/摘掉 WebRTC 防护脚本（从下一次页面加载起生效）。 */
-    private void applyRtcGuard(long accountId, WebView wv) {
-        if (wv == null || store == null || !WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
-            return;
-        }
-        boolean want = store.isWebRtcGuardEnabled() && MihomoCoreManager.get().isProxiedAccount(accountId);
-        ScriptHandler h = rtcGuards.get(wv);
-        try {
-            if (want && h == null) {
-                rtcGuards.put(wv, WebViewCompat.addDocumentStartJavaScript(
-                        wv, RTC_GUARD_JS, java.util.Collections.singleton("*")));
-            } else if (!want && h != null) {
-                h.remove();
-                rtcGuards.remove(wv);
-            }
-        } catch (Exception e) {
-            Log.w("MuseProxy", "WebRTC guard: " + e.getMessage());
-        }
-    }
-
-    /** 有账号走代理且开启保活时运行前台服务，否则停止。 */
-    private void updateKeepAlive() {
-        if (store == null) return;
-        MihomoCoreManager core = MihomoCoreManager.get();
-        boolean wanted = store.isKeepAliveEnabled() && core.isGatewayRequired();
-        if (wanted && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU
-                && !store.isNotificationPermissionAsked()
-                && ContextCompat.checkSelfPermission(this, android.Manifest.permission.POST_NOTIFICATIONS)
-                != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-            store.setNotificationPermissionAsked();
-            ActivityCompat.requestPermissions(this,
-                    new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, REQ_NOTIFICATIONS);
-        }
-        ProxyKeepAliveService.sync(this, wanted, core.proxiedAccountCount());
-    }
-
-    /** 页面首次加载等代理路由就绪（且该账号已进入网关路由表）后再发出。 */
-    private void loadWhenProxyReady(long accountId, WebView wv, String url) {
-        MihomoCoreManager core = MihomoCoreManager.get();
-        if (proxyReady && (!core.isGatewayRequired() || core.routeFor(accountId) != null)) {
-            wv.loadUrl(url);
-            return;
-        }
-        pendingProxyLoads.add(() -> {
-            if (webViews.snapshot().containsValue(wv)) wv.loadUrl(url);
-        });
-        // 已就绪但这个账号还不在路由表里（新建账号）：补一次同步，完成后放行
-        if (proxyReady) syncProxyRouting();
-    }
-
-    /** 本地网关的代理认证：用该账号自己的凭证应答，网关据此把它送到对应出口。 */
-    private boolean answerGatewayAuth(long accountId, HttpAuthHandler handler, String host) {
-        String[] cred = MihomoCoreManager.get().gatewayCredentials(accountId, host);
-        if (cred == null) return false;
-        handler.proceed(cred[0], cred[1]);
-        return true;
-    }
-
-    /** 加载失败时优先说明代理侧原因（节点缺失 / 手动代理无效 / 核心异常）。 */
-    private String describeLoadError(long accountId, WebResourceError error) {
-        String desc = error != null && error.getDescription() != null ? error.getDescription().toString() : null;
-        MihomoCoreManager core = MihomoCoreManager.get();
-        if (!core.isGatewayRequired()) return desc;
-        ProxyRoutes.Route r = core.routeFor(accountId);
-        String why = null;
-        if (r != null && r.problem == ProxyRoutes.Problem.NODE_MISSING) {
-            why = getString(R.string.error_proxy_node_missing);
-        } else if (r != null && r.problem == ProxyRoutes.Problem.MANUAL_INVALID) {
-            why = getString(R.string.error_proxy_manual_invalid);
-        } else if (!core.getLastError().isEmpty()) {
-            why = getString(R.string.error_proxy_core_fmt, core.getLastError());
-        }
-        if (why == null) return desc;
-        return desc != null ? why + "\n" + desc : why;
     }
 
     /** 全屏代理节点页；accountId 为默认要设置出口的账号。 */
