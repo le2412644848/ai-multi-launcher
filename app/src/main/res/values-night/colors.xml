@@ -74,4 +74,27 @@
     <color name="ripple">#24FFFFFF</color>
     <color name="ripple_on_primary">#33FFFFFF</color>
     <color name="scrim">#99000000</color>
+
+    <!-- ===== Material 3 颜色角色（映射到上面的设计令牌） ===== -->
+    <color name="m3_primary_container">#1C3A7A</color>
+    <color name="m3_on_primary_container">#D9E4FF</color>
+    <color name="m3_secondary">#AEB8C9</color>
+    <color name="m3_secondary_container">#262E3D</color>
+    <color name="m3_on_secondary_container">#DCE2EE</color>
+    <color name="m3_tertiary">#5FD3B4</color>
+    <color name="m3_tertiary_container">#0F3F35</color>
+    <color name="m3_on_tertiary_container">#C4F1E4</color>
+    <color name="m3_error_container">#5C1A1C</color>
+    <color name="m3_on_error_container">#FFD9D8</color>
+    <color name="m3_surface_container_lowest">#090B0F</color>
+    <color name="m3_surface_container_low">#10141C</color>
+    <color name="m3_surface_container">#151A24</color>
+    <color name="m3_surface_container_high">#1A202D</color>
+    <color name="m3_surface_container_highest">#212837</color>
+    <color name="m3_inverse_surface">#E6E9EF</color>
+    <color name="m3_inverse_on_surface">#1A1F2A</color>
+    <color name="m3_inverse_primary">#2563EB</color>
+    <color name="latency_good">#34D17A</color>
+    <color name="latency_ok">#F0B44C</color>
+    <color name="latency_bad">#F2666B</color>
 </resources>
