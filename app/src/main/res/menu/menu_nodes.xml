@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<menu xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto">
+    <item
+        android:id="@+id/actionAutoAll"
+        android:icon="@drawable/ic_auto_assign"
+        android:title="@string/nodes_btn_auto_all"
+        app:iconTint="?attr/colorOnSurface"
+        app:showAsAction="ifRoom" />
+    <item
+        android:id="@+id/actionClear"
+        android:title="@string/nodes_menu_clear"
+        app:showAsAction="never" />
+</menu>

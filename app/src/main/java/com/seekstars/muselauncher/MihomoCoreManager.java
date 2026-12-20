@@ -91,7 +91,7 @@ public final class MihomoCoreManager {
 
     private static MihomoCoreManager instance;
 
-    private Process process;
+    private volatile Process process;
     private long processStartedAt;
     /** 上一次根据节点池拼出的配置（校验前），用于判断是否需要重新校验/重载 */
     private String lastConfigYaml = "";
@@ -377,6 +377,22 @@ public final class MihomoCoreManager {
         if (!gatewayRequired) return false;
         ProxyRoutes.Route r = activeRoutes.get(accountId);
         return r == null || !r.isDirect();
+    }
+
+    /** 核心进程是否存活（不持锁，可在主线程调用）。 */
+    public boolean isAlive() {
+        Process p = process;
+        return p != null && p.isAlive();
+    }
+
+    /** 最近一次路由里被拒绝（节点缺失 / 手动代理无效）的账号数。 */
+    public int blockedAccountCount() {
+        if (!gatewayRequired) return 0;
+        int n = 0;
+        for (ProxyRoutes.Route r : activeRoutes.values()) {
+            if (ProxyRoutes.REJECT.equals(r.target)) n++;
+        }
+        return n;
     }
 
     /** 最近一次路由里不直连的账号数。 */

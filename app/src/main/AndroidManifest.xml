@@ -50,6 +50,11 @@
         </service>
 
         <activity
+            android:name=".NodesActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
+
+        <activity
             android:name=".AccountConfigActivity"
             android:exported="false"
             android:windowSoftInputMode="adjustResize" />

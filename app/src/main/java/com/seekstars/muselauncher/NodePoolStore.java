@@ -81,6 +81,14 @@ public final class NodePoolStore {
     /** 运行期判定为不可用的节点名（不持久化；测通或重新导入后清除） */
     private final Set<String> unhealthy = new HashSet<>();
 
+    private static NodePoolStore shared;
+
+    /** 进程内共享实例：主界面与节点页看到的是同一份节点池，不会互相覆盖。 */
+    public static synchronized NodePoolStore get(Context ctx) {
+        if (shared == null) shared = new NodePoolStore(ctx.getApplicationContext());
+        return shared;
+    }
+
     public NodePoolStore(Context ctx) {
         this(new SharedPreferencesStore(ctx, PREF));
     }
