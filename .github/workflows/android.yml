@@ -5,6 +5,7 @@ on:
     branches: [main]
     tags: ['v*']
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -54,11 +55,15 @@ jobs:
   release:
     # 打 v* 标签时构建正式包并发布。没配置签名密钥时跳过（不发布换了签名、无法覆盖升级的安装包），
     # 这种情况下请在本地用正式密钥构建并手动发布 Release。
-    if: startsWith(github.ref, 'refs/tags/v')
+    # 手动触发（workflow_dispatch）是试运行：只构建正式包并核对签名证书，不发布。
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     needs: build
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    env:
+      # 正式签名证书的 SHA-256。换了证书的包无法覆盖安装，指纹不符时不发布。
+      AML_CERT_SHA256: 7e6c12183edadd475723425da3def11d13c2a5e671f831457ae45f560797e2e7
     steps:
       - name: Check release signing secrets
         id: signing
@@ -68,6 +73,9 @@ jobs:
         run: |
           if [ -n "$AML_KEYSTORE_BASE64" ] && [ -n "$AML_STORE_PASSWORD" ]; then
             echo "enabled=true" >> "$GITHUB_OUTPUT"
+          elif [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            echo "::error::Release signing secrets are not configured."
+            exit 1
           else
             echo "::notice::Release signing secrets are not configured; skipping the CI release build (publish a locally signed build instead)."
             echo "enabled=false" >> "$GITHUB_OUTPUT"
@@ -110,8 +118,21 @@ jobs:
         if: steps.signing.outputs.enabled == 'true'
         run: ./gradlew assembleRelease
 
-      - name: Publish GitHub release
+      - name: Verify release signing certificate
         if: steps.signing.outputs.enabled == 'true'
+        run: |
+          APKSIGNER=$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)apksigner
+          for apk in app/build/outputs/apk/release/*.apk; do
+            digest=$("$APKSIGNER" verify --print-certs "$apk" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
+            if [ "$digest" != "$AML_CERT_SHA256" ]; then
+              echo "::error::$(basename "$apk") is signed with ${digest:-an unknown certificate}, expected $AML_CERT_SHA256"
+              exit 1
+            fi
+            echo "$(basename "$apk"): $digest"
+          done
+
+      - name: Publish GitHub release
+        if: steps.signing.outputs.enabled == 'true' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
