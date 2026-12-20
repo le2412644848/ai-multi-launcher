@@ -52,36 +52,51 @@ jobs:
           path: app/build/outputs/apk/debug/*.apk
 
   release:
-    # 打 v* 标签时构建正式包并发布。必须配置签名密钥，否则拒绝发布（换签名的安装包无法覆盖升级）。
+    # 打 v* 标签时构建正式包并发布。没配置签名密钥时跳过（不发布换了签名、无法覆盖升级的安装包），
+    # 这种情况下请在本地用正式密钥构建并手动发布 Release。
     if: startsWith(github.ref, 'refs/tags/v')
     needs: build
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
+      - name: Check release signing secrets
+        id: signing
+        env:
+          AML_KEYSTORE_BASE64: ${{ secrets.AML_KEYSTORE_BASE64 }}
+          AML_STORE_PASSWORD: ${{ secrets.AML_STORE_PASSWORD }}
+        run: |
+          if [ -n "$AML_KEYSTORE_BASE64" ] && [ -n "$AML_STORE_PASSWORD" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::Release signing secrets are not configured; skipping the CI release build (publish a locally signed build instead)."
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - uses: actions/checkout@v7
+        if: steps.signing.outputs.enabled == 'true'
 
       - uses: actions/setup-java@v6
+        if: steps.signing.outputs.enabled == 'true'
         with:
           distribution: temurin
           java-version: '17'
 
       - uses: gradle/actions/setup-gradle@v6
+        if: steps.signing.outputs.enabled == 'true'
 
       - name: Fetch bundled Mihomo cores
+        if: steps.signing.outputs.enabled == 'true'
         run: bash scripts/fetch-mihomo.sh
 
       - name: Prepare release signing
+        if: steps.signing.outputs.enabled == 'true'
         env:
           AML_KEYSTORE_BASE64: ${{ secrets.AML_KEYSTORE_BASE64 }}
           AML_STORE_PASSWORD: ${{ secrets.AML_STORE_PASSWORD }}
           AML_KEY_ALIAS: ${{ secrets.AML_KEY_ALIAS }}
           AML_KEY_PASSWORD: ${{ secrets.AML_KEY_PASSWORD }}
         run: |
-          if [ -z "$AML_KEYSTORE_BASE64" ] || [ -z "$AML_STORE_PASSWORD" ]; then
-            echo "::error::Release signing secrets (AML_KEYSTORE_BASE64 / AML_STORE_PASSWORD / AML_KEY_ALIAS / AML_KEY_PASSWORD) are not configured"
-            exit 1
-          fi
           echo "$AML_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
           {
             echo "storeFile=$RUNNER_TEMP/release.jks"
@@ -92,9 +107,11 @@ jobs:
           echo "AML_SIGNING_PROPERTIES=$RUNNER_TEMP/signing.properties" >> "$GITHUB_ENV"
 
       - name: Build release APKs
+        if: steps.signing.outputs.enabled == 'true'
         run: ./gradlew assembleRelease
 
       - name: Publish GitHub release
+        if: steps.signing.outputs.enabled == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}

@@ -30,4 +30,4 @@
 ## CI
 
 - `.github/workflows/android.yml`：push/PR 跑单元测试（下载 Linux 版 Mihomo 设为 `MIHOMO_TEST_BIN`）并构建调试包；
-  `v*` 标签用仓库 Secrets（`AML_KEYSTORE_BASE64` 等）签名并发布 Release，缺少 Secrets 时拒绝发布。
+  `v*` 标签用仓库 Secrets（`AML_KEYSTORE_BASE64` 等）签名并发布 Release，缺少 Secrets 时跳过 CI 发布，改为本地构建后手动发布。

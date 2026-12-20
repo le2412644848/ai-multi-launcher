@@ -77,7 +77,7 @@ bash scripts/fetch-mihomo.sh
 
 `.github/workflows/android.yml`：
 - 推送 / PR：拉取核心 → 单元测试（含真实 Mihomo 配置校验）→ 构建调试包并上传为构件。
-- 推送 `v*` 标签：构建正式包并发布到 GitHub Releases（应用内更新会从这里检查新版本）。需要在仓库 Secrets 中配置 `AML_KEYSTORE_BASE64`、`AML_STORE_PASSWORD`、`AML_KEY_ALIAS`、`AML_KEY_PASSWORD`；缺少时拒绝发布，以免发出签名不一致、无法覆盖升级的安装包。
+- 推送 `v*` 标签：构建正式包并发布到 GitHub Releases（应用内更新会从这里检查新版本）。需要在仓库 Secrets 中配置 `AML_KEYSTORE_BASE64`、`AML_STORE_PASSWORD`、`AML_KEY_ALIAS`、`AML_KEY_PASSWORD`；缺少时跳过 CI 发布（不会发出签名不一致、无法覆盖升级的安装包），此时用本地正式密钥构建后手动发布。
 
 ## 系统要求
 
