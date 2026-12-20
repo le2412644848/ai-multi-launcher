@@ -1360,10 +1360,8 @@ public class MainActivity extends AppCompatActivity {
         if (emptyTile != null) emptyTile.setBackground(ContextCompat.getDrawable(tc, R.drawable.bg_mtile));
         if (emptyTitle != null) emptyTitle.setTextColor(textPrimary);
         if (emptySub != null) emptySub.setTextColor(textMuted);
-        if (splashTile != null) splashTile.setBackground(ContextCompat.getDrawable(tc, R.drawable.bg_mtile));
         if (splashName != null) splashName.setTextColor(textPrimary);
         if (splashSub != null) splashSub.setTextColor(textMuted);
-        if (errorTile != null) errorTile.setBackground(ContextCompat.getDrawable(tc, R.drawable.bg_mtile));
         if (errorTitle != null) errorTitle.setTextColor(textPrimary);
         if (errorMsg != null) errorMsg.setTextColor(textMuted);
         if (errorHint != null) errorHint.setTextColor(textMuted);
@@ -2152,6 +2150,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void showErrorOverlay(String msg) {
+        applySiteTile(errorTile, store != null ? store.findById(store.getCurrentId()) : null);
         if (msg != null && !msg.isEmpty()) {
             errorMsg.setText(msg);
         } else {
@@ -4492,7 +4491,13 @@ public class MainActivity extends AppCompatActivity {
             railAvatars.addView(makeRailAvatar(tc, a));
             accountList.addView(makeDrawerRow(tc, a));
         }
-        accCount.setText(getString(R.string.accounts_count_fmt, store.all().size()));
+        int proxied = 0;
+        for (Account a : store.all()) {
+            if (!Account.NODE_MODE_PROXY.equals(a.nodeMode) || (a.proxy != null && !a.proxy.trim().isEmpty())) proxied++;
+        }
+        accCount.setText(proxied > 0
+                ? getString(R.string.accounts_count_proxied_fmt, store.all().size(), proxied)
+                : getString(R.string.accounts_count_fmt, store.all().size()));
         emptyState.setVisibility(store.all().isEmpty() ? View.VISIBLE : View.GONE);
         drawerEmpty.setVisibility((!q.isEmpty() || !selectedSiteFilter.isEmpty()) && shown == 0
                 ? View.VISIBLE : View.GONE);
@@ -4842,8 +4847,22 @@ public class MainActivity extends AppCompatActivity {
         return false;
     }
 
+    /** 过渡层 / 错误页上的磁贴显示该账号所属平台的图标（不再一律显示 Muse 的 "m"）。 */
+    private void applySiteTile(TextView tile, Account a) {
+        if (tile == null) return;
+        if (a == null) {
+            tile.setText("m");
+            tile.setBackground(ContextCompat.getDrawable(themedContext(), R.drawable.bg_mtile));
+            return;
+        }
+        tile.setText("");
+        tile.setBackground(new android.graphics.drawable.BitmapDrawable(getResources(),
+                SiteIconHelper.renderPlatformBadge(this, a.siteId, 54, darkTheme)));
+    }
+
     private void showSplashFor(Account a) {
         splashName.setText(a.name);
+        applySiteTile(splashTile, a);
         splash.animate().cancel();
         if (splash.getVisibility() != View.VISIBLE) {
             splash.setAlpha(0f);
@@ -5034,20 +5053,14 @@ public class MainActivity extends AppCompatActivity {
         info.addView(sub);
 
         row.addView(info);
-        row.addView(makeIconBtn(tc, R.drawable.ic_settings, colorIcon, R.drawable.bg_rail_btn,
-                getString(R.string.cd_config), v -> openConfig(a.id)));
-        row.addView(makeIconBtn(tc, R.drawable.ic_pencil, colorIcon, R.drawable.bg_rail_btn,
-                getString(R.string.cd_rename), v -> {
-                    editId = a.id;
-                    confirmDelId = -1;
-                    renderAccounts();
-                }));
-        row.addView(makeIconBtn(tc, R.drawable.ic_trash, colorIcon, R.drawable.bg_rail_btn,
-                getString(R.string.cd_delete), v -> {
-                    confirmDelId = a.id;
-                    editId = -1;
-                    renderAccounts();
-                }));
+        // 配置 / 重命名 / 删除等操作收进「更多」菜单（与长按相同），行内只留一个按钮，状态信息不再被挤掉
+        ImageButton more = makeIconBtn(tc, R.drawable.ic_more_vert, colorIcon, R.drawable.bg_rail_btn,
+                getString(R.string.cd_more_actions), v -> showAccountQuickMenu(a, v));
+        LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(dp(32), dp(32));
+        mlp.leftMargin = dp(4);
+        more.setLayoutParams(mlp);
+        more.setPadding(dp(6), dp(6), dp(6), dp(6));
+        row.addView(more);
 
         row.setOnClickListener(v -> {
             haptic(v);
@@ -5709,6 +5722,14 @@ public class MainActivity extends AppCompatActivity {
                     sheet.dismiss();
                     openConfig(a.id);
                 }));
+        root.addView(makeSheetItem(tc, R.drawable.ic_pencil, null,
+                getString(R.string.cd_rename), colorIcon, colorText, v -> {
+                    sheet.dismiss();
+                    if (drawerLayout != null && drawerContent != null) drawerLayout.openDrawer(drawerContent);
+                    editId = a.id;
+                    confirmDelId = -1;
+                    renderAccounts();
+                }));
         root.addView(makeSheetItem(tc, R.drawable.ic_copy, null,
                 getString(R.string.quick_copy_url), colorIcon, colorText, v -> {
                     sheet.dismiss();
@@ -5789,23 +5810,34 @@ public class MainActivity extends AppCompatActivity {
     }
 
     /** 账号状态行：登录点 + 状态 + 节点名（或站点域名）+ 已测速时的延迟胶囊 */
+    /** 账号状态行：出口胶囊（直连 / 手动代理 / 节点名与延迟 / 已阻止）在前，登录态在后，空间不够时先省略登录文字。 */
     private CharSequence accountStatusLine(Context tc, Account a) {
-        ProxyNode node = nodePool != null ? nodePool.resolveNodeForAccount(a, store.all()) : null;
-        String suffix = node != null ? node.name : a.siteHost();
-        String status = getString(a.logged
-                ? R.string.status_logged_site_fmt : R.string.status_not_logged_site_fmt, suffix);
-        android.text.SpannableStringBuilder sb = new android.text.SpannableStringBuilder("●  " + status);
+        String exit;
+        int color;
+        String mode = a.nodeMode != null ? a.nodeMode : Account.NODE_MODE_PROXY;
+        if (Account.NODE_MODE_PROXY.equals(mode)) {
+            boolean manual = a.proxy != null && !a.proxy.trim().isEmpty();
+            exit = getString(manual ? R.string.exit_manual_proxy : R.string.exit_direct);
+            color = ContextCompat.getColor(tc, manual ? R.color.blue : R.color.dot_off);
+        } else {
+            ProxyNode node = nodePool != null ? nodePool.resolveNodeForAccount(a, store.all()) : null;
+            if (node == null) {
+                exit = getString(R.string.exit_blocked);
+                color = LATENCY_RED;
+            } else {
+                String n = node.name.length() > 14 ? node.name.substring(0, 13) + "…" : node.name;
+                exit = node.isUntested() ? n : n + " · " + latencyText(tc, node.delayMs);
+                color = nodeStatusColor(tc, node);
+            }
+        }
+        android.text.SpannableStringBuilder sb = new android.text.SpannableStringBuilder(exit);
+        sb.setSpan(new PillSpan(color, dp(5), dp(7)), 0, sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        sb.append("  ");
+        int dot = sb.length();
+        sb.append("● ").append(getString(a.logged ? R.string.status_signed_in : R.string.status_signed_out));
         sb.setSpan(new ForegroundColorSpan(ContextCompat.getColor(tc,
                         a.logged ? R.color.green : R.color.dot_off)),
-                0, 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        if (node != null) {
-            sb.append("  ");
-            int from = sb.length();
-            sb.append(node.isUntested()
-                    ? getString(R.string.drawer_node_untested) : latencyText(tc, node.delayMs));
-            sb.setSpan(new PillSpan(nodeStatusColor(tc, node), dp(5), dp(7)),
-                    from, sb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        }
+                dot, dot + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         return sb;
     }
 

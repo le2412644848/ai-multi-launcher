@@ -500,4 +500,15 @@
     <string name="route_no_node">No usable node, so this account is blocked (no direct fallback).</string>
     <string name="btn_close">Close</string>
     <string name="btn_copy">Copy</string>
+    <string name="cd_more_actions">More actions</string>
+    <string name="status_signed_in">Signed in</string>
+    <string name="status_signed_out">Not signed in</string>
+    <string name="exit_direct">Direct</string>
+    <string name="exit_manual_proxy">Manual proxy</string>
+    <string name="exit_blocked">Blocked</string>
+    <string name="accounts_count_proxied_fmt">%1$d accounts · %2$d via proxy</string>
+    <string name="drawer_tile_team">Team chat</string>
+    <string name="drawer_tile_nodes">Nodes</string>
+    <string name="drawer_tile_backup">Backup</string>
+    <string name="drawer_tile_settings">Settings</string>
 </resources>

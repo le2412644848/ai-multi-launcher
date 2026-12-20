@@ -500,4 +500,15 @@
     <string name="route_no_node">没有可用节点，该账号已被阻止联网（不会改走直连）。</string>
     <string name="btn_close">关闭</string>
     <string name="btn_copy">复制</string>
+    <string name="cd_more_actions">更多操作</string>
+    <string name="status_signed_in">已登录</string>
+    <string name="status_signed_out">未登录</string>
+    <string name="exit_direct">直连</string>
+    <string name="exit_manual_proxy">手动代理</string>
+    <string name="exit_blocked">已阻止</string>
+    <string name="accounts_count_proxied_fmt">%1$d 个账号 · %2$d 个走代理</string>
+    <string name="drawer_tile_team">AI 群聊</string>
+    <string name="drawer_tile_nodes">代理节点</string>
+    <string name="drawer_tile_backup">备份恢复</string>
+    <string name="drawer_tile_settings">全局设置</string>
 </resources>
