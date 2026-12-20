@@ -120,11 +120,15 @@ jobs:
 
       - name: Verify release signing certificate
         if: steps.signing.outputs.enabled == 'true'
+        shell: bash
         run: |
           APKSIGNER=$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)apksigner
+          echo "Using $APKSIGNER"
           for apk in app/build/outputs/apk/release/*.apk; do
-            digest=$("$APKSIGNER" verify --print-certs "$apk" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
+            certs=$("$APKSIGNER" verify --print-certs "$apk")
+            digest=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' <<< "$certs")
             if [ "$digest" != "$AML_CERT_SHA256" ]; then
+              echo "$certs"
               echo "::error::$(basename "$apk") is signed with ${digest:-an unknown certificate}, expected $AML_CERT_SHA256"
               exit 1
             fi
