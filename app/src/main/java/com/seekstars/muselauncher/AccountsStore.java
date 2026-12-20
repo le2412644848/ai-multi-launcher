@@ -19,6 +19,9 @@ import java.util.Map;
 public class AccountsStore {
     private static final String PREFS = "accounts";
     private static final String KEY_FULLSCREEN = "fullscreen";
+    private static final String KEY_WEBRTC_GUARD = "webrtc_guard";
+    private static final String KEY_KEEP_ALIVE = "proxy_keep_alive";
+    private static final String KEY_NOTIF_PERM_ASKED = "notif_perm_asked";
     private static final String KEY_THEME = "theme_mode";
     private static final String KEY_DOWNLOAD_TREE_URI = "download_tree_uri";
     private static final String KEY_LAST_UPDATE_CHECK = "last_update_check_ms";
@@ -243,6 +246,32 @@ public class AccountsStore {
         currentId = id;
         // M4: 只写 currentId 独立键，不再全量序列化账号列表（账号多时切换零开销）
         prefs.putLong("currentId", id);
+    }
+
+    /** 走代理的账号禁用 WebRTC（其 UDP 不经过代理，会暴露真实 IP），默认开启 */
+    public boolean isWebRtcGuardEnabled() {
+        return prefs.getBoolean(KEY_WEBRTC_GUARD, true);
+    }
+
+    public void setWebRtcGuardEnabled(boolean v) {
+        prefs.putBoolean(KEY_WEBRTC_GUARD, v);
+    }
+
+    /** 有账号走代理时用前台服务保持后台运行，默认开启 */
+    public boolean isKeepAliveEnabled() {
+        return prefs.getBoolean(KEY_KEEP_ALIVE, true);
+    }
+
+    public void setKeepAliveEnabled(boolean v) {
+        prefs.putBoolean(KEY_KEEP_ALIVE, v);
+    }
+
+    public boolean isNotificationPermissionAsked() {
+        return prefs.getBoolean(KEY_NOTIF_PERM_ASKED, false);
+    }
+
+    public void setNotificationPermissionAsked() {
+        prefs.putBoolean(KEY_NOTIF_PERM_ASKED, true);
     }
 
     public boolean isFullscreen() {

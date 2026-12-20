@@ -458,4 +458,13 @@
     <string name="error_proxy_core_fmt">Proxy core error: %1$s</string>
     <string name="toast_download_blocked_proxied">Download failed. The system downloader was skipped because it would bypass this account\'s proxy and expose your real IP.</string>
     <string name="config_proxy_unsupported_address">Unsupported proxy address (http / socks5 can be tested)</string>
+    <string name="gs_webrtc_title">WebRTC leak protection</string>
+    <string name="gs_webrtc_sub_on">On: WebRTC is disabled for proxied accounts (its UDP traffic bypasses the proxy and could reveal your real IP). Voice calls on those sites won\'t work.</string>
+    <string name="gs_webrtc_sub_off">Off: sites can use WebRTC (voice calls work), but may see your real IP even through a proxy.</string>
+    <string name="gs_keepalive_title">Keep running in background</string>
+    <string name="gs_keepalive_sub_on">On: while any account uses a proxy, a notification keeps the proxy core and background chats alive.</string>
+    <string name="gs_keepalive_sub_off">Off: the system may pause or close the app in the background; the proxy restarts when you come back.</string>
+    <string name="keepalive_channel_name">Proxy core</string>
+    <string name="keepalive_title">Proxy core running</string>
+    <string name="keepalive_text_fmt">%1$d account(s) using their own proxy exit</string>
 </resources>

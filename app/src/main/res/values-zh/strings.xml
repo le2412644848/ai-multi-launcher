@@ -458,4 +458,13 @@
     <string name="error_proxy_core_fmt">代理核心异常：%1$s</string>
     <string name="toast_download_blocked_proxied">下载失败。系统下载器不走该账号的代理、会暴露真实 IP，已跳过。</string>
     <string name="config_proxy_unsupported_address">不支持的代理地址（可测试 http / socks5）</string>
+    <string name="gs_webrtc_title">WebRTC 防泄露</string>
+    <string name="gs_webrtc_sub_on">已开启：走代理的账号禁用 WebRTC（其 UDP 流量不经过代理，可能暴露真实 IP），这些站点的语音通话将不可用。</string>
+    <string name="gs_webrtc_sub_off">已关闭：网页可使用 WebRTC（语音通话可用），但即使走代理也可能被看到真实 IP。</string>
+    <string name="gs_keepalive_title">后台保持运行</string>
+    <string name="gs_keepalive_sub_on">已开启：有账号走代理时显示常驻通知，让代理核心和后台对话在后台持续运行。</string>
+    <string name="gs_keepalive_sub_off">已关闭：退到后台后可能被系统暂停或回收，回到前台时自动重启代理。</string>
+    <string name="keepalive_channel_name">代理核心</string>
+    <string name="keepalive_title">代理核心运行中</string>
+    <string name="keepalive_text_fmt">%1$d 个账号正通过各自的代理出口访问</string>
 </resources>

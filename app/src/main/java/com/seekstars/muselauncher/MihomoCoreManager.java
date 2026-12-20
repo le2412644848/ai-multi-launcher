@@ -379,6 +379,16 @@ public final class MihomoCoreManager {
         return r == null || !r.isDirect();
     }
 
+    /** 最近一次路由里不直连的账号数。 */
+    public int proxiedAccountCount() {
+        if (!gatewayRequired) return 0;
+        int n = 0;
+        for (ProxyRoutes.Route r : activeRoutes.values()) {
+            if (!r.isDirect()) n++;
+        }
+        return n;
+    }
+
     /** 最近一次生效的账号路由；账号还没进入路由表时返回 null。 */
     public ProxyRoutes.Route routeFor(long accountId) {
         return activeRoutes.get(accountId);

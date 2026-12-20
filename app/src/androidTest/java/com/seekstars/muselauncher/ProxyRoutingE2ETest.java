@@ -34,7 +34,13 @@ public class ProxyRoutingE2ETest {
     public void accountsKeepTheirOwnExitWhileSwitching() throws Exception {
         assumeTrue("host upstream proxy 10.0.2.2:27990 not running", upstreamReachable());
         Context ctx = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            InstrumentationRegistry.getInstrumentation().getUiAutomation().grantRuntimePermission(
+                    ctx.getPackageName(), android.Manifest.permission.POST_NOTIFICATIONS);
+        }
         AccountsStore store = new AccountsStore(ctx);
+        store.setWebRtcGuardEnabled(true);
+        store.setKeepAliveEnabled(true);
         for (Account a : new ArrayList<>(store.all())) store.remove(a.id);
         Account viaUpstream = store.addCustom("https://www.baidu.com/", "viaUpstream", null);
         viaUpstream.proxy = UPSTREAM;
@@ -47,8 +53,11 @@ public class ProxyRoutingE2ETest {
 
         try (ActivityScenario<MainActivity> sc = ActivityScenario.launch(MainActivity.class)) {
             assertTrue("A loads through upstream", waitFor(sc, viaUpstream.id, false, 45_000));
+            assertTrue("WebRTC blocked for proxied account", eval(sc, viaUpstream.id, RTC_PROBE).contains("blocked"));
+            assertTrue("keep-alive service running", keepAliveRunning(ctx));
             switchTo(sc, direct.id);
             assertTrue("B loads directly", waitFor(sc, direct.id, false, 45_000));
+            assertTrue("WebRTC allowed for direct account", eval(sc, direct.id, RTC_PROBE).contains("allowed"));
             // B 在前台时，后台的 A 继续发请求（换一个域名，便于在上游日志里辨认），仍应走 A 的出口
             sc.onActivity(act -> {
                 WebView a = webView(act, viaUpstream.id);
@@ -60,6 +69,30 @@ public class ProxyRoutingE2ETest {
             assertTrue("C is blocked (no node, no direct fallback)", waitFor(sc, noNode.id, true, 30_000));
             Log.i(TAG, "core log:\n" + MihomoCoreManager.get().getLastCoreLog());
         }
+    }
+
+    private static final String RTC_PROBE =
+            "(function(){try{new RTCPeerConnection();return 'allowed'}catch(e){return 'blocked:'+e.name}})()";
+
+    private static String eval(ActivityScenario<MainActivity> sc, long id, String js) throws InterruptedException {
+        java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+        AtomicReference<String> out = new AtomicReference<>("");
+        sc.onActivity(act -> webView(act, id).evaluateJavascript(js, v -> {
+            out.set(v);
+            latch.countDown();
+        }));
+        latch.await(10, java.util.concurrent.TimeUnit.SECONDS);
+        Log.i(TAG, "eval account " + id + ": " + out.get());
+        return out.get();
+    }
+
+    @SuppressWarnings("deprecation")
+    private static boolean keepAliveRunning(Context ctx) {
+        android.app.ActivityManager am = ctx.getSystemService(android.app.ActivityManager.class);
+        for (android.app.ActivityManager.RunningServiceInfo si : am.getRunningServices(50)) {
+            if (si.service.getClassName().equals(ProxyKeepAliveService.class.getName()) && si.foreground) return true;
+        }
+        return false;
     }
 
     private static boolean upstreamReachable() {

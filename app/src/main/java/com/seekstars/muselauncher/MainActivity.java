@@ -82,6 +82,7 @@ import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
 import androidx.drawerlayout.widget.DrawerLayout;
 import androidx.webkit.Profile;
+import androidx.webkit.ScriptHandler;
 import androidx.webkit.ProfileStore;
 import androidx.webkit.WebSettingsCompat;
 import androidx.webkit.WebViewCompat;
@@ -108,6 +109,15 @@ public class MainActivity extends AppCompatActivity {
     private static final int REQ_FILE = 10001;
     private static final int REQ_CONFIG = 10002;
     private static final int REQ_WEB_PERMISSION = 10003;
+    private static final int REQ_NOTIFICATIONS = 10004;
+    /**
+     * 走代理账号的 WebRTC 防泄露：WebRTC 走 UDP 直连、不经过 HTTP 代理，
+     * 网页可借 STUN 拿到真实出口 IP，因此在文档开始前禁用 RTCPeerConnection（语音通话等功能会不可用）。
+     */
+    private static final String RTC_GUARD_JS = "(function(){if(window.__amlRtcGuard)return;window.__amlRtcGuard=true;"
+            + "var blocked=function(){throw new DOMException('WebRTC is disabled for proxied accounts to protect the real IP','NotAllowedError');};"
+            + "['RTCPeerConnection','webkitRTCPeerConnection','mozRTCPeerConnection'].forEach(function(k){"
+            + "try{if(window[k])Object.defineProperty(window,k,{value:blocked,writable:false,configurable:false});}catch(e){}});})();";
     private static final long MIN_SPLASH_MS = 500;
     private static final long SPLASH_TIMEOUT_MS = 8000;
     private static final long POPUP_BRIDGE_TIMEOUT_MS = 15000;
@@ -236,6 +246,7 @@ public class MainActivity extends AppCompatActivity {
             0, 1, 30L, TimeUnit.SECONDS, new LinkedBlockingQueue<>());
     /** 首次代理路由同步完成前，新建 WebView 的首个页面先不加载，避免冷启动时在代理生效前直连 */
     private boolean proxyReady;
+    private final Map<WebView, ScriptHandler> rtcGuards = new java.util.WeakHashMap<>();
     private final List<Runnable> pendingProxyLoads = new ArrayList<>();
     private int proxySyncGeneration;
     private final Map<String, WebDownloadSession> activeWebDownloads = new ConcurrentHashMap<>();
@@ -899,6 +910,16 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    /** 设置卡片里的开关按钮：开启为蓝底白字，关闭为灰色，并同步说明文字。 */
+    private void styleToggleCard(TextView btn, TextView sub, boolean on, int subOn, int subOff) {
+        Context cardCtx = themedContext();
+        if (sub != null) sub.setText(on ? subOn : subOff);
+        if (btn == null) return;
+        btn.setText(on ? R.string.gs_state_on : R.string.gs_state_off);
+        btn.setBackground(ContextCompat.getDrawable(cardCtx, on ? R.drawable.bg_blue_btn : R.drawable.bg_editbtn));
+        btn.setTextColor(on ? 0xFFFFFFFF : ContextCompat.getColor(cardCtx, R.color.btn_gray_text));
+    }
+
     private void showGlobalSettingsDialog() {
         if (isFinishing() || isDestroyed()) return;
         if (globalSettingsDialog != null && globalSettingsDialog.isShowing()) {
@@ -1053,6 +1074,35 @@ public class MainActivity extends AppCompatActivity {
             gsBtnTaskBoard.setOnClickListener(v -> {
                 setTaskBoardEnabled(!taskBoardEnabled);
                 refreshTaskBoardCard.run();
+            });
+        }
+
+        // 代理隐私：WebRTC 防泄露 / 后台保持运行
+        TextView gsBtnWebRtc = content.findViewById(R.id.gsBtnWebRtc);
+        TextView gsWebRtcSub = content.findViewById(R.id.gsWebRtcSub);
+        TextView gsBtnKeepAlive = content.findViewById(R.id.gsBtnKeepAlive);
+        TextView gsKeepAliveSub = content.findViewById(R.id.gsKeepAliveSub);
+        Runnable refreshProxyCards = () -> {
+            styleToggleCard(gsBtnWebRtc, gsWebRtcSub, store.isWebRtcGuardEnabled(),
+                    R.string.gs_webrtc_sub_on, R.string.gs_webrtc_sub_off);
+            styleToggleCard(gsBtnKeepAlive, gsKeepAliveSub, store.isKeepAliveEnabled(),
+                    R.string.gs_keepalive_sub_on, R.string.gs_keepalive_sub_off);
+        };
+        refreshProxyCards.run();
+        if (gsBtnWebRtc != null) {
+            gsBtnWebRtc.setOnClickListener(v -> {
+                store.setWebRtcGuardEnabled(!store.isWebRtcGuardEnabled());
+                for (Map.Entry<Long, WebView> e : webViews.snapshot().entrySet()) {
+                    applyRtcGuard(e.getKey(), e.getValue());
+                }
+                refreshProxyCards.run();
+            });
+        }
+        if (gsBtnKeepAlive != null) {
+            gsBtnKeepAlive.setOnClickListener(v -> {
+                store.setKeepAliveEnabled(!store.isKeepAliveEnabled());
+                updateKeepAlive();
+                refreshProxyCards.run();
             });
         }
 
@@ -1826,6 +1876,7 @@ public class MainActivity extends AppCompatActivity {
 
         loadStartAt.put((int) a.id, SystemClock.uptimeMillis());
         Log.i("MusePerf", "load start id=" + a.id + " url=" + a.effectiveUrl());
+        applyRtcGuard(a.id, wv);
         loadWhenProxyReady(a.id, wv, a.effectiveUrl());
         webContainer.addView(wv);
         webViews.put(a.id, wv);
@@ -2380,6 +2431,7 @@ public class MainActivity extends AppCompatActivity {
         }
         activeWebDownloads.clear();
         MihomoCoreManager.get().stop();
+        ProxyKeepAliveService.sync(this, false, 0);
         downloadExecutor.shutdownNow();
         proxyExecutor.shutdownNow();
         super.onDestroy();
@@ -5800,10 +5852,49 @@ public class MainActivity extends AppCompatActivity {
 
     private void onProxyRoutingReady() {
         proxyReady = true;
+        // 先装好 WebRTC 防护，再放行首次加载
+        for (Map.Entry<Long, WebView> e : webViews.snapshot().entrySet()) applyRtcGuard(e.getKey(), e.getValue());
+        updateKeepAlive();
         if (pendingProxyLoads.isEmpty()) return;
         List<Runnable> run = new ArrayList<>(pendingProxyLoads);
         pendingProxyLoads.clear();
         for (Runnable r : run) r.run();
+    }
+
+    /** 按设置与账号路由给 WebView 装上/摘掉 WebRTC 防护脚本（从下一次页面加载起生效）。 */
+    private void applyRtcGuard(long accountId, WebView wv) {
+        if (wv == null || store == null || !WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+            return;
+        }
+        boolean want = store.isWebRtcGuardEnabled() && MihomoCoreManager.get().isProxiedAccount(accountId);
+        ScriptHandler h = rtcGuards.get(wv);
+        try {
+            if (want && h == null) {
+                rtcGuards.put(wv, WebViewCompat.addDocumentStartJavaScript(
+                        wv, RTC_GUARD_JS, java.util.Collections.singleton("*")));
+            } else if (!want && h != null) {
+                h.remove();
+                rtcGuards.remove(wv);
+            }
+        } catch (Exception e) {
+            Log.w("MuseProxy", "WebRTC guard: " + e.getMessage());
+        }
+    }
+
+    /** 有账号走代理且开启保活时运行前台服务，否则停止。 */
+    private void updateKeepAlive() {
+        if (store == null) return;
+        MihomoCoreManager core = MihomoCoreManager.get();
+        boolean wanted = store.isKeepAliveEnabled() && core.isGatewayRequired();
+        if (wanted && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU
+                && !store.isNotificationPermissionAsked()
+                && ContextCompat.checkSelfPermission(this, android.Manifest.permission.POST_NOTIFICATIONS)
+                != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            store.setNotificationPermissionAsked();
+            ActivityCompat.requestPermissions(this,
+                    new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, REQ_NOTIFICATIONS);
+        }
+        ProxyKeepAliveService.sync(this, wanted, core.proxiedAccountCount());
     }
 
     /** 页面首次加载等代理路由就绪（且该账号已进入网关路由表）后再发出。 */
